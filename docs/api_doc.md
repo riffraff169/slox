@@ -2731,6 +2731,45 @@ Get memory usage.
 **Returns:**
   - `Float`
 
+#### `System.format_duration(seconds)`
+Format seconds as a decimal string with millisecond precision.
+
+**Required Arguments:**
+  - `Float: seconds`
+
+**Returns:**
+  - `String`
+
+#### `System.timing_deltas(start_times, end_times, start_clock, end_clock)`
+Compute elapsed real, user, system, and CPU seconds.
+
+**Required Arguments:**
+  - `Map: start_times`
+  - `Map: end_times`
+  - `Float: start_clock`
+  - `Float: end_clock`
+
+**Returns:**
+  - `Map`
+
+#### `System.timing_lines(times)`
+Format timing values as report lines.
+
+**Required Arguments:**
+  - `Map: times`
+
+**Returns:**
+  - `Array`
+
+#### `System.print_timing_report(times)`
+Print a timing report.
+
+**Required Arguments:**
+  - `Map: times`
+
+#### `System.start_timing()`
+Capture the current timing values and print a report when the process exits.
+
 #### `System.time()`
 Get the current value of time()
 

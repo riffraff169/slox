@@ -30,6 +30,86 @@ class System {
     var s = System.sysstats();
     return s["maxrss"] / 1024.0;
   }
+
+  //: format_duration
+  // Format seconds as a decimal string with millisecond precision.
+  // Requires:
+  //   Float: seconds
+  // Returns:
+  //   String
+  static format_duration(seconds) {
+    if (seconds == nil or seconds < 0) seconds = 0;
+
+    var total_ms = (seconds * 1000 + 0.5).floor();
+    var whole = (total_ms / 1000).floor();
+    var millis = total_ms % 1000;
+    var millis_text = String(millis);
+
+    while (millis_text.length() < 3) {
+      millis_text = "0" + millis_text;
+    }
+
+    return String(whole) + "." + millis_text + "s";
+  }
+
+  //: timing_deltas
+  // Compute elapsed real, user, system, and CPU seconds.
+  // Requires:
+  //   Map: start_times
+  //   Map: end_times
+  //   Float: start_clock
+  //   Float: end_clock
+  // Returns:
+  //   Map
+  static timing_deltas(start_times, end_times, start_clock, end_clock) {
+    return Map(
+      "real", end_times["real"] - start_times["real"],
+      "user", end_times["user"] - start_times["user"],
+      "sys", end_times["sys"] - start_times["sys"],
+      "cpu", end_clock - start_clock
+    );
+  }
+
+  //: timing_lines
+  // Format timing values as report lines.
+  // Requires:
+  //   Map: times
+  // Returns:
+  //   Array
+  static timing_lines(times) {
+    return [
+      "----------------------------------------------------",
+      "[+] Timing:",
+      "    real    " + System.format_duration(times["real"]),
+      "    user    " + System.format_duration(times["user"]),
+      "    sys     " + System.format_duration(times["sys"]),
+      "    cpu     " + System.format_duration(times["cpu"])
+    ];
+  }
+
+  //: print_timing_report
+  // Print a timing report.
+  // Requires:
+  //   Map: times
+  static print_timing_report(times) {
+    var lines = System.timing_lines(times);
+    for (var i = 0; i < lines.length(); i += 1) {
+      print lines[i];
+    }
+  }
+
+  //: start_timing
+  // Capture the current timing values and print a report when the process exits.
+  static start_timing() {
+    var start_times = System.get_times();
+    var start_clock = clock();
+
+    at_exit(fun() {
+      var times = System.timing_deltas(start_times, System.get_times(),
+          start_clock, clock());
+      System.print_timing_report(times);
+    });
+  }
 }
 
 //@ Error
