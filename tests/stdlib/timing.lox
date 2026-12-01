@@ -1,0 +1,24 @@
+print System.format_duration(1.2345); // expect: 1.235s
+print System.format_duration(1.2344); // expect: 1.234s
+print System.format_duration(0.2); // expect: 0.200s
+print System.format_duration(59.9996); // expect: 60.000s
+print System.format_duration(3600.5); // expect: 3600.500s
+print System.format_duration(nil); // expect: 0.000s
+print System.format_duration(-1); // expect: 0.000s
+
+var start_times = Map("real", 1.0, "user", 0.5, "sys", 0.25);
+var end_times = Map("real", 3.5, "user", 2.0, "sys", 1.0);
+var times = System.timing_deltas(start_times, end_times, 0.75, 3.25);
+
+print times["real"]; // expect: 2.5
+print times["user"]; // expect: 1.5
+print times["sys"]; // expect: 0.75
+print times["cpu"]; // expect: 2.5
+
+var lines = System.timing_lines(times);
+print lines[0]; // expect: ----------------------------------------------------
+print lines[1]; // expect: [+] Timing:
+print lines[2]; // expect:     real    2.500s
+print lines[3]; // expect:     user    1.500s
+print lines[4]; // expect:     sys     0.750s
+print lines[5]; // expect:     cpu     2.500s
