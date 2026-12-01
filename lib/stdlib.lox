@@ -34,16 +34,18 @@ class System {
   }
 
   //: format_duration
-  // Format seconds as a decimal string with millisecond precision.
+  // Format seconds as a decimal string with millisecond precision. Use the
+  // optional "human" style to format as minutes:seconds instead.
   // Requires:
   //   Float: seconds
+  // Optional Arguments:
+  //   String: style ("seconds" or "human")
   // Returns:
   //   String
-  static format_duration(seconds) {
+  static format_duration(seconds, style = "seconds") {
     if (seconds == nil or seconds < 0) seconds = 0;
 
     var total_ms = (seconds * 1000 + 0.5).floor();
-    var whole = (total_ms / 1000).floor();
     var millis = total_ms % 1000;
     var millis_text = String(millis);
 
@@ -51,6 +53,20 @@ class System {
       millis_text = "0" + millis_text;
     }
 
+    if (style == "human") {
+      var total_seconds = (total_ms / 1000).floor();
+      var minutes = (total_seconds / 60).floor();
+      var secs = total_seconds % 60;
+      var secs_text = String(secs);
+
+      while (secs_text.length() < 2) {
+        secs_text = "0" + secs_text;
+      }
+
+      return String(minutes) + ":" + secs_text + "." + millis_text;
+    }
+
+    var whole = (total_ms / 1000).floor();
     return String(whole) + "." + millis_text + "s";
   }
 
@@ -90,16 +106,18 @@ class System {
   // Format timing values as report lines.
   // Requires:
   //   Map: times
+  // Optional Arguments:
+  //   String: style ("seconds" or "human")
   // Returns:
   //   Array
-  static timing_lines(times) {
+  static timing_lines(times, style = "seconds") {
     return [
       "----------------------------------------------------",
       "[+] Timing:",
-      "    real    " + System.format_duration(times["real"]),
-      "    user    " + System.format_duration(times["user"]),
-      "    sys     " + System.format_duration(times["sys"]),
-      "    cpu     " + System.format_duration(times["cpu"])
+      "    real    " + System.format_duration(times["real"], style),
+      "    user    " + System.format_duration(times["user"], style),
+      "    sys     " + System.format_duration(times["sys"], style),
+      "    cpu     " + System.format_duration(times["cpu"], style)
     ];
   }
 
@@ -107,23 +125,28 @@ class System {
   // Print a timing report.
   // Requires:
   //   Map: times
-  static print_timing_report(times) {
-    var lines = System.timing_lines(times);
+  // Optional Arguments:
+  //   String: style ("seconds" or "human")
+  static print_timing_report(times, style = "seconds") {
+    var lines = System.timing_lines(times, style);
     for (var i = 0; i < lines.length(); i += 1) {
       print lines[i];
     }
   }
 
   //: start_timing
-  // Capture the current timing values and print a report when the process exits.
-  static start_timing() {
+  // Capture the current timing values and print a report when the process
+  // exits. The default "human" style prints minutes:seconds.
+  // Optional Arguments:
+  //   String: style ("seconds" or "human")
+  static start_timing(style = "human") {
     var start_times = System.get_times();
     var start_clock = clock();
 
     at_exit(fun() {
       var times = System.timing_deltas(start_times, System.get_times(),
           start_clock, clock());
-      System.print_timing_report(times);
+      System.print_timing_report(times, style);
     });
   }
 }
