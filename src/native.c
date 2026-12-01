@@ -8864,12 +8864,22 @@ Value systemSysStatsNative(int argCount, Value* args) {
     double user_sec = (double)usage.ru_utime.tv_sec + ((double)usage.ru_utime.tv_usec / 1e6);
     double sys_sec = (double)usage.ru_stime.tv_sec + ((double)usage.ru_stime.tv_usec / 1e6);
 
+    struct rusage child_usage;
+    getrusage(RUSAGE_CHILDREN, &child_usage);
+
+    double child_user_sec = (double)child_usage.ru_utime.tv_sec +
+        ((double)child_usage.ru_utime.tv_usec / 1e6);
+    double child_sys_sec = (double)child_usage.ru_stime.tv_sec +
+        ((double)child_usage.ru_stime.tv_usec / 1e6);
+
     ObjMap* map = newMap();
     push(OBJ_VAL(map));
     
     safeMapSetString(map, "real", 4, FLOAT_VAL(real_sec));
     safeMapSetString(map, "user", 4, FLOAT_VAL(user_sec));
     safeMapSetString(map, "sys", 3, FLOAT_VAL(sys_sec));
+    safeMapSetString(map, "child_user", 10, FLOAT_VAL(child_user_sec));
+    safeMapSetString(map, "child_sys", 9, FLOAT_VAL(child_sys_sec));
     safeMapSetString(map, "maxrss", 6, FLOAT_VAL(usage.ru_maxrss));
     safeMapSetString(map, "minflt", 6, FLOAT_VAL(usage.ru_minflt));
     safeMapSetString(map, "majflt", 6, FLOAT_VAL(usage.ru_majflt));

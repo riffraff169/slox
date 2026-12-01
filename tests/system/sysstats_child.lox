@@ -1,0 +1,14 @@
+var s = System.sysstats();
+
+print s["child_user"] != nil; // expect: true
+print s["child_sys"] != nil; // expect: true
+print typeof(s["child_user"]); // expect: Float
+print typeof(s["child_sys"]); // expect: Float
+print s["child_user"] >= 0; // expect: true
+print s["child_sys"] >= 0; // expect: true
+
+var before = System.sysstats()["child_user"];
+Process.run("true");
+var after = System.sysstats()["child_user"];
+
+print after >= before; // expect: true
