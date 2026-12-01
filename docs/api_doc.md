@@ -2720,7 +2720,7 @@ Get system statistics
   - `Map`
 
 #### `System.get_times()`
-Get timings like from time command
+Get timings like from time command. Includes `child_user` and `child_sys` for waited-for child processes.
 
 **Returns:**
   - `Map`
@@ -2741,7 +2741,7 @@ Format seconds as a decimal string with millisecond precision.
   - `String`
 
 #### `System.timing_deltas(start_times, end_times, start_clock, end_clock)`
-Compute elapsed real, user, system, and CPU seconds.
+Compute elapsed real, user, system, and CPU seconds. User, system, and CPU include waited-for child processes, matching the time command.
 
 **Required Arguments:**
   - `Map: start_times`
@@ -2780,7 +2780,7 @@ Get the current value of time()
 Gets the realtime.
 
 #### `System.sysstats()`
-Gets system stats, mostly from rusage
+Gets system stats, mostly from rusage. Includes `child_user` and `child_sys` from waited-for child processes.
 
 **Returns:**
   - `Map`

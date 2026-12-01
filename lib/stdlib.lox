@@ -18,7 +18,9 @@ class System {
     return {
       "real": s["real"],
       "user": s["user"],
-      "sys":  s["sys"]
+      "sys":  s["sys"],
+      "child_user": s["child_user"],
+      "child_sys":  s["child_sys"]
     };
   }
 
@@ -53,7 +55,8 @@ class System {
   }
 
   //: timing_deltas
-  // Compute elapsed real, user, system, and CPU seconds.
+  // Compute elapsed real, user, system, and CPU seconds. User, system, and CPU
+  // include waited-for child processes, matching the time command.
   // Requires:
   //   Map: start_times
   //   Map: end_times
@@ -62,11 +65,24 @@ class System {
   // Returns:
   //   Map
   static timing_deltas(start_times, end_times, start_clock, end_clock) {
+    var start_child_user = start_times["child_user"] ?? 0;
+    var start_child_sys = start_times["child_sys"] ?? 0;
+    var end_child_user = end_times["child_user"] ?? 0;
+    var end_child_sys = end_times["child_sys"] ?? 0;
+
+    var user = (end_times["user"] - start_times["user"]) +
+        (end_child_user - start_child_user);
+    var sys = (end_times["sys"] - start_times["sys"]) +
+        (end_child_sys - start_child_sys);
+    var cpu = (end_clock - start_clock) +
+        (end_child_user - start_child_user) +
+        (end_child_sys - start_child_sys);
+
     return Map(
       "real", end_times["real"] - start_times["real"],
-      "user", end_times["user"] - start_times["user"],
-      "sys", end_times["sys"] - start_times["sys"],
-      "cpu", end_clock - start_clock
+      "user", user,
+      "sys", sys,
+      "cpu", cpu
     );
   }
 
