@@ -1,5 +1,5 @@
 Name:           slox-all
-Version: 1.15.0
+Version: 1.16.0
 Release: 1%{?dist}
 Summary:        Metapackage for the complete Slox environment
 License:        MIT
@@ -37,6 +37,13 @@ editor plugins, standard libraries, and associated tools.
 # No files owned directly by metapackage
 
 %changelog
+* Tue  Dec 01 2026 Lance Dillon <riffraff169@yahoo.com> - 1.16.0-1
+- Merge pull request 'Use local rpmbuild images in RPM workflow' (#35) from build/local-rpmbuild-images into master
+- Merge pull request 'Add parse_vars() stdlib helper' (#36) from add/parse-vars into master
+- Merge pull request 'Fix timer callback re-entrancy' (#37) from fix/timer-callback-reentry into master
+- Merge pull request 'Add System timing helpers to stdlib' (#38) from add/system-timing into master
+- Merge pull request 'Include child CPU time in timing reports' (#39) from add/timing-child-cpu into master
+
 * Tue  Nov 24 2026 Lance Dillon <riffraff169@yahoo.com> - 1.15.0-1
 - Merge pull request 'Use hex escapes for Color ANSI constants' (#32) from refactor/color-literal-constants into master
 - Merge pull request 'Build RPMs per Fedora release' (#33) from build/multi-release-rpm into master
