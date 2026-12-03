@@ -1,0 +1,4 @@
+print Process.capture("./bin/slox --version").unwrap().trim(); // expect: slox @VERSION@
+print Process.capture("./bin/slox -v").unwrap().trim(); // expect: slox @VERSION@
+print Process.run("./bin/slox --version >/dev/null").ok; // expect: true
+print Process.run("./bin/slox -v >/dev/null").ok; // expect: true

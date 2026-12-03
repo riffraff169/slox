@@ -8,6 +8,7 @@ NC='\033[0m' # No Color
 
 VM_BIN="./bin/slox"  # Change to your compiled VM binary name
 TEST_DIR="./tests"
+VERSION=$(sed -n 's/^#define SLOX_VERSION_STRING "\(.*\)"/\1/p' src/version.h)
 PASSED=0
 FAILED=0
 
@@ -27,7 +28,7 @@ while IFS= read -r -d '' test_file; do
     actual_tmp=$(mktemp)
 
     # 2. Extract '// expect: <value>' lines into the expected file
-    grep '// expect:' "$test_file" | sed 's/.*\/\/ expect: //' > "$expected_tmp"
+    grep '// expect:' "$test_file" | sed -e 's/.*\/\/ expect: //' -e "s/@VERSION@/$VERSION/g" > "$expected_tmp"
 
     # If the test file doesn't have any expectations, skip it
     if [ ! -s "$expected_tmp" ]; then

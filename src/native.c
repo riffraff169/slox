@@ -9391,7 +9391,10 @@ void initSystemLibrary(int argc, const char* argv[], const char* env[]) {
 
     int i = 1;
     while (i < argc && argv[i][0] == '-') {
-        if (strcmp(argv[i], "-I") == 0) {
+        if (strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-v") == 0) {
+            printf("slox %s\n", SLOX_VERSION_STRING);
+            exit(0);
+        } else if (strcmp(argv[i], "-I") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "Error: -I option requires a directory path.\n");
                 exit(64);

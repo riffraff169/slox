@@ -19,6 +19,7 @@ C implementation of Lox (a bytecode VM derived from clox) with additional native
 - Run the suite with `bash scripts/run_tests.sh` (the script is `run_tests.sh`, not `runtests.sh`). It requires a built `bin/slox`.
 - The runner only executes files containing at least one `// expect:` comment; files without expectations are skipped silently.
 - Expected output is the text after each `// expect: ` in file order, compared line-for-line against combined stdout and stderr. VM stack-trace lines matching `[file:line] in ...` are filtered; compile-error diagnostics are not, so list each expected diagnostic as its own `// expect:` line.
+- `@VERSION@` in an expected line is replaced with the version from `src/version.h`, so version-dependent output can be checked directly.
 - Run one test directly with `./bin/slox tests/arrays/basic.lox`.
 - For GC-sensitive changes, prepend `GC.stress_mode(1);` to a copy of the test to force a collection on every allocation.
 
