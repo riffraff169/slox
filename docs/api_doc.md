@@ -2731,11 +2731,14 @@ Get memory usage.
 **Returns:**
   - `Float`
 
-#### `System.format_duration(seconds)`
-Format seconds as a decimal string with millisecond precision.
+#### `System.format_duration(seconds, style = "seconds")`
+Format seconds as a decimal string with millisecond precision. Use the optional `human` style to format as minutes:seconds.
 
 **Required Arguments:**
   - `Float: seconds`
+
+**Optional Arguments:**
+  - `String: style` (`seconds` or `human`)
 
 **Returns:**
   - `String`
@@ -2752,23 +2755,32 @@ Compute elapsed real, user, system, and CPU seconds. User, system, and CPU inclu
 **Returns:**
   - `Map`
 
-#### `System.timing_lines(times)`
+#### `System.timing_lines(times, style = "seconds")`
 Format timing values as report lines.
 
 **Required Arguments:**
   - `Map: times`
 
+**Optional Arguments:**
+  - `String: style` (`seconds` or `human`)
+
 **Returns:**
   - `Array`
 
-#### `System.print_timing_report(times)`
+#### `System.print_timing_report(times, style = "seconds")`
 Print a timing report.
 
 **Required Arguments:**
   - `Map: times`
 
-#### `System.start_timing()`
-Capture the current timing values and print a report when the process exits.
+**Optional Arguments:**
+  - `String: style` (`seconds` or `human`)
+
+#### `System.start_timing(style = "human")`
+Capture the current timing values and print a report when the process exits. The default `human` style prints minutes:seconds.
+
+**Optional Arguments:**
+  - `String: style` (`seconds` or `human`)
 
 #### `System.time()`
 Get the current value of time()

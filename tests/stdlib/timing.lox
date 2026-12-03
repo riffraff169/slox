@@ -6,6 +6,12 @@ print System.format_duration(3600.5); // expect: 3600.500s
 print System.format_duration(nil); // expect: 0.000s
 print System.format_duration(-1); // expect: 0.000s
 
+print System.format_duration(6214.637, "human"); // expect: 103:34.637
+print System.format_duration(6.5, "human"); // expect: 0:06.500
+print System.format_duration(59.9996, "human"); // expect: 1:00.000
+print System.format_duration(nil, "human"); // expect: 0:00.000
+print System.format_duration(-1, "human"); // expect: 0:00.000
+
 var start_times = Map(
   "real", 1.0, "user", 0.5, "sys", 0.25,
   "child_user", 0.1, "child_sys", 0.05
@@ -28,6 +34,12 @@ print lines[2]; // expect:     real    2.500s
 print lines[3]; // expect:     user    3.000s
 print lines[4]; // expect:     sys     1.150s
 print lines[5]; // expect:     cpu     4.400s
+
+var human_lines = System.timing_lines(times, "human");
+print human_lines[2]; // expect:     real    0:02.500
+print human_lines[3]; // expect:     user    0:03.000
+print human_lines[4]; // expect:     sys     0:01.150
+print human_lines[5]; // expect:     cpu     0:04.400
 
 var legacy = System.timing_deltas(
   Map("real", 1.0, "user", 0.5, "sys", 0.25),
