@@ -4,7 +4,11 @@ require("logger.lox");
 class LSPServer {
   init(logFilePath = "/tmp/slox_lsp.log") {
     this.running = true;
+    this.shutdownRequested = false;
     this.documents = {};
+    this.workspaceRoots = [];
+    this.maxWorkspaceFiles = 2000;
+    this.maxWorkspaceDepth = 8;
 
     this.log = Logger({
         "app_name": "slox-lsp",
@@ -12,237 +16,488 @@ class LSPServer {
         "file": logFilePath,
         "truncate": true
         });
-    
+
     this.log.info("LSP Server initialized");
 
     this.keywords = [
       "var", "const", "and", "or", "class", "else", "false",
-      "true", "fun", "for", "if", "nil", "print", "return",
-      "super", "this", "true", "while", "try", "catch",
+      "true", "fun", "for", "foreach", "in", "if", "nil", "print",
+      "return", "super", "this", "while", "try", "catch",
       "finally", "break", "continue", "switch", "case",
-      "default", "throw", "static", "include", "import"
+      "default", "throw", "static", "include", "import", "defer"
+    ];
+
+    this.builtinFunctions = [
+      "chr", "clock", "exit", "gc", "inspect", "require", "typeof"
+    ];
+
+    this.builtinClasses = [
+      "Array", "Bool", "Dir", "Error", "File", "Map", "Math", "Number",
+      "Option", "Regex", "Result", "Set", "String", "System"
+    ];
+
+    this.skippedDirectories = [
+      ".git", ".hg", ".svn", ".cache", "node_modules", "vendor",
+      "build", "target", "bin", "obj"
     ];
   }
 
-  findSymbolDefinition(symbolName, currentUri) {
-    this.log.debug("findSymbolDefinition looking for: '" + symbolName + "' in " + currentUri);
-    var sourceText = this.documents[currentUri];
-    if (sourceText == nil) {
-      this.log.warn("findSymbolDefinition: Document text is nil for " + currentUri);
-      return nil;
-    }
+  // --- path and uri helpers -------------------------------------------------
 
-    var visitedFiles = {};
-    visitedFiles[currentUri] = true;
-
-    return this.searchSymbolInFile(symbolName, sourceText, currentUri, visitedFiles);
+  filePathFromUri(uri) {
+    if (uri == nil) return nil;
+    if (uri.slice(0, 7) == "file://") return uri.slice(7);
+    return uri;
   }
 
-  searchSymbolInFile(symbolName, text, fileUri, visitedFiles) {
-    if (text == nil) {
-      this.log.warn("searchSymbolInFile received nil text for " + fileUri);
-      return nil;
-    }
-
-    var lines = text.split("\n");
-    this.log.trace("Searching " + lines.length() + " lines in " + fileUri);
-
-    for (var i = 0; i < lines.length(); i += 1) {
-      var line = lines[i].trim();
-      var lineNum = i; // lsp used 0-based indexing for lines and characters
-
-      // 1. check for class definition: class KittyCanvas
-      if (line.slice(0, 6) == "class ") {
-        var name = line.slice(6, line.length()).trim().split(" ")[0].split("{")[0].trim();
-        if (name == symbolName) {
-          var col = line.find(symbolName);
-          this.log.info("Found class match at line " + lineNum);
-          return this.makeLocation(fileUri, lineNum, col, symbolName.length());
-        }
-      }
-
-      // 2. check for function definition: fun draw()
-      if (line.slice(0, 4) == "fun ") {
-        var name = line.slice(4, line.length()).trim().split("(")[0].trim();
-        if (name == symbolName) {
-          var col = line.find(symbolName);
-          this.log.info("Found fun match at line " + lineNum);
-          return this.makeLocation(fileUri, lineNum, col, symbolName.length());
-        }
-      }
-
-      // 3. check for variable definition: var canvas = ...
-      if (line.slice(0, 4) == "var ") {
-        var name = line.slice(4, line.length()).trim().split("=")[0].trim();
-        if (name == symbolName) {
-          var col = line.find(symbolName);
-          this.log.info("Found var match at line " + lineNum);
-          return this.makeLocation(fileUri, lineNum, col, symbolName.length());
-        }
-      }
-
-      // 4. follow require("...") dependencies recursively
-      if (line.slice(0, 8) == "require(") {
-        var reqPath = this.extractRequirePath(line);
-        this.log.trace("Found require: " + reqPath);
-
-        if (reqPath != nil) {
-          this.log.trace("Calling this.resolvePath()");
-          var targetPath = this.resolvePath(fileUri, reqPath);
-          this.log.trace("Resolved path: " + targetPath);
-
-          if (targetPath != nil) {
-            var targetUri = "file://" + targetPath;
-
-            if (visitedFiles[targetUri] != true) {
-              visitedFiles[targetUri] = true;
-              this.log.debug("Recursing into require: " + targetPath);
-
-              var depContent = File.load(targetPath);
-
-              var match = this.searchSymbolInFile(symbolName, depContent, targetUri, visitedFiles);
-              if (match != nil) return match;
-            }
-          } else {
-            this.log.warn("Could not resolve require path: " + reqPath);
-          }
-        }
-      }
-    }
-    return nil;
-  }
-
-  // construct standard lsp location json response
-  makeLocation(uri, line, character, length) {
-    return {
-      "uri": uri,
-      "range": {
-        "start": { "line": line, "character": character },
-        "end":   { "line": line, "character": character + length }
-      }
-    };
+  uriFromPath(path) {
+    return "file://" + path;
   }
 
   resolvePath(currentUri, reqPath) {
-    this.log.trace("resolvePath called with currentUri='" + currentUri + "', reqPath='" + reqPath + "'");
+    this.log.trace("resolvePath: currentUri='" + currentUri + "', reqPath='" + reqPath + "'");
+    if (reqPath == nil or reqPath == "") return nil;
 
-    if (currentUri == nil or reqPath == nil) {
-      this.log.trace("resolvePath: currentUri or reqPath is nil");
-      return nil;
-    }
+    var candidates = [];
 
-    var baseFilePath = currentUri;
-    if (baseFilePath.slice(0, 7) == "file://") {
-      baseFilePath = baseFilePath.slice(7);
-    }
-    this.log.trace("resolvePath: baseFilePath='" + baseFilePath + "'");
+    if (reqPath.slice(0, 1) == "/") {
+      candidates.push(reqPath);
+    } else {
+      var currentPath = this.filePathFromUri(currentUri);
+      if (currentPath != nil) {
+        var currentDir = Dir.dirname(currentPath);
+        candidates.push(currentDir + "/" + reqPath);
+        candidates.push(currentDir + "/lib/" + reqPath);
+      }
 
-    this.log.trace("resolvePath: callingDir.dirname('" + baseFilePath + "')");
-    var currentDir = Dir.dirname(baseFilePath);
-    this.log.trace("resolvePath: currentDir='" + currentDir + "'");
-
-    var paths = [
-      currentDir + "/" + reqPath,
-      "./lib/" + reqPath,
-      "/usr/lib64/slox/lib/" + reqPath
-    ];
-
-    for (var i = 0; i < paths.length(); i += 1) {
-      var path = paths[i];
-      this.log.trace("resolvePath: checking path[" + i + "]='" + path + "'");
-
-      this.log.trace("resolvePath: calling File.exists('" + path + "')");
-      var exists = File.exists(path);
-      this.log.trace("resolvePath: File.exists result=" + exists);
-
-      if (exists) {
-        this.log.trace("resolvePath: calling Dir.realPath('" + path + "')");
-        var real = Dir.realpath(path);
-        this.log.trace("resolvePath: Dir.realPath result='" + real + "'");
-
-        if (real != nil) return real;
+      var includes = System.get_includes();
+      if (includes != nil) {
+        for (var i = 0; i < includes.length(); i += 1) {
+          candidates.push(includes[i] + "/" + reqPath);
+        }
       }
     }
 
-    this.log.trace("resolvePath: no path resolved successfully");
+    for (var i = 0; i < candidates.length(); i += 1) {
+      var path = candidates[i];
+      if (File.exists(path)) {
+        var real = Dir.realpath(path);
+        if (real != nil) return real;
+        return path;
+      }
+    }
+
+    this.log.trace("resolvePath: no path resolved for '" + reqPath + "'");
     return nil;
   }
 
-  // helper to extract word under cursor from line text and character index
-  getWordAtPosition(text, lineNum, charNum) {
-    //this.log.trace("getWordAtPosition called: line=" + lineNum + ", char=" + charNum);
-
-    if (text == nil) {
-      this.log.trace("getWordAtPosition: text is nil");
-      return "";
-    }
-    var lines = text.split("\n");
-    //this.log.trace("getWordAtPosition: total lines=" + lines.length());
-
-    if (lineNum >= lines.length()) {
-      this.log.trace("getWordAtPosition: total lines=" + lineNum + " out of bounds");
-      return "";
+  getDocOrLoadFile(uri) {
+    if (this.documents[uri] != nil) {
+      return this.documents[uri];
     }
 
-    var line = lines[lineNum];
-    //this.log.trace("getWordAtPosition: target line len=" + line.length() + " contents: '" + line + "'");
-
-    if (charNum >= line.length()) {
-      this.log.trace("getWordAtPosition: charNum" + charNum + " >= line len " + line.length());
-      return "";
+    var filePath = this.filePathFromUri(uri);
+    if (filePath != nil and File.exists(filePath)) {
+      return File.load(filePath);
     }
 
-    // scan left to start of identifier
-    var start = charNum;
-    //this.log.trace("getWordAtPosition: starting left scan from start=" + start);
+    return nil;
+  }
 
-    while (start > 0) { // and this.isIdentChar(line[start - 1])) {
-      var prevChar = line[start - 1];
+  extractRequirePath(line) {
+    var trimmed = line.trim();
+    if (trimmed.slice(0, 8) != "require(") return nil;
 
-      //this.log.trace("left scan: idx=" + String(start - 1) + " charCode=" + chr(prevChar));
-      var isIdent = this.isIdentChar(prevChar);
-      //this.log.trace("left scan: idx=" + String(start - 1) + " charCode=" + chr(prevChar) + " isIdent=" + isIdent);
+    var rest = trimmed.slice(8);
+    var firstDouble = rest.find("\"");
+    var firstSingle = rest.find("'");
+    var first = -1;
+    var quote = 0;
 
-      if (!isIdent) break;
-      start = start - 1;
+    if (firstDouble >= 0 and (firstSingle < 0 or firstDouble < firstSingle)) {
+      first = firstDouble;
+      quote = 34;
+    } else if (firstSingle >= 0) {
+      first = firstSingle;
+      quote = 39;
     }
-    //this.log.trace("getWordAtPosition: final start=" + start);
 
-    // scan right to end of identifier
-    var end = charNum;
-    //this.log.trace("getWordAtPosition: starting right scan from end=" + end);
+    if (first < 0) return nil;
 
-    while (end < line.length()) { // and this.isIdentChar(line[end])) {
-      var currChar = line[end];
-      var isIdent = this.isIdentChar(currChar);
-      //this.log.trace("right scan: idx=" + end + " charCode=" + chr(currChar) + " isIdent=" + isIdent);
+    var after = rest.slice(first + 1);
+    var end = after.find(quote);
+    if (end < 0) return nil;
 
-      if (!isIdent) break;
-      end += 1;
+    return after.slice(0, end);
+  }
+
+  // --- small text helpers ---------------------------------------------------
+
+  leadingWhitespace(line) {
+    var i = 0;
+    while (i < line.length()) {
+      var ch = line[i];
+      if (ch == 32 or ch == 9) {
+        i += 1;
+      } else {
+        break;
+      }
     }
-    //this.log.trace("getWordAtPosition: final end=" + end);
+    return i;
+  }
 
-    var word = line.slice(start, end);
-    this.log.trace("getWordAtPosition: extracted word='" + word + "'");
+  skipWhitespace(text, start) {
+    var i = start;
+    while (i < text.length()) {
+      var ch = text[i];
+      if (ch == 32 or ch == 9) {
+        i += 1;
+      } else {
+        break;
+      }
+    }
+    return i;
+  }
 
-    return word;
+  isIdentStart(code) {
+    if (code == nil) return false;
+    if (code >= 65 and code <= 90) return true;
+    if (code >= 97 and code <= 122) return true;
+    if (code == 95) return true;
+    return false;
   }
 
   isIdentChar(code) {
-    //this.log.trace("isIdentChar: code=" + code);
     if (code == nil) return false;
-    //this.log.trace("isIdentChar: !nil");
-    //this.log.trace("isIdentChar: checking if >= 65 and <= 90");
     if (code >= 65 and code <= 90) return true;
-    //this.log.trace("isIdentChar: checking if >= 97 and <= 122");
     if (code >= 97 and code <= 122) return true;
-    //this.log.trace("isIdentChar: checking if >= 48 and <= 57");
     if (code >= 48 and code <= 57) return true;
-    //this.log.trace("isIdentChar: checking if '_'");
-    if (code == '_') return true;
-    //this.log.trace("isIdentChar: not valid identifier character");
+    if (code == 95) return true;
     return false;
   }
+
+  isValidIdentifier(name) {
+    if (name == nil or name == "") return false;
+    if (!this.isIdentStart(name[0])) return false;
+
+    for (var i = 1; i < name.length(); i += 1) {
+      if (!this.isIdentChar(name[i])) return false;
+    }
+
+    return !this.keywords.has(name);
+  }
+
+  readIdentifier(text, start) {
+    if (start >= text.length()) return nil;
+    if (!this.isIdentStart(text[start])) return nil;
+
+    var end = start + 1;
+    while (end < text.length() and this.isIdentChar(text[end])) {
+      end += 1;
+    }
+
+    return {
+      "name": text.slice(start, end),
+      "start": start,
+      "length": end - start
+    };
+  }
+
+  isWordAt(text, pos, word) {
+    if (text.slice(pos, pos + word.length()) != word) return false;
+
+    var end = pos + word.length();
+    if (end >= text.length()) return true;
+
+    var ch = text[end];
+    return ch == 32 or ch == 9;
+  }
+
+  countCodeBraces(line) {
+    var delta = 0;
+    var inString = false;
+    var quote = 0;
+    var escaped = false;
+    var i = 0;
+
+    while (i < line.length()) {
+      var ch = line[i];
+
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch == 92) {
+          escaped = true;
+        } else if (ch == quote) {
+          inString = false;
+        }
+      } else {
+        if (ch == 47 and i + 1 < line.length() and line[i + 1] == 47) {
+          break;
+        }
+
+        if (ch == 34 or ch == 39) {
+          inString = true;
+          quote = ch;
+        } else if (ch == 123) {
+          delta += 1;
+        } else if (ch == 125) {
+          delta -= 1;
+        }
+      }
+
+      i += 1;
+    }
+
+    return delta;
+  }
+
+  signaturePart(text) {
+    var end = text.length();
+
+    var brace = text.find("{");
+    if (brace >= 0 and brace < end) end = brace;
+
+    var comment = text.find("//");
+    if (comment >= 0 and comment < end) end = comment;
+
+    return text.slice(0, end).trim();
+  }
+
+  extractExtends(text) {
+    var pos = text.find(" extends ");
+    if (pos < 0) return nil;
+
+    var nameStart = this.skipWhitespace(text, pos + 9);
+    var parsed = this.readIdentifier(text, nameStart);
+    if (parsed == nil) return nil;
+
+    return parsed["name"];
+  }
+
+  // --- declaration parsing --------------------------------------------------
+
+  makeDecl(name, kind, signature, character, length, container) {
+    return {
+      "name": name,
+      "kind": kind,
+      "signature": signature,
+      "character": character,
+      "length": length,
+      "container": container
+    };
+  }
+
+  parseAnyDeclaration(line, currentClass, allowMethod) {
+    var indent = this.leadingWhitespace(line);
+    var text = line.slice(indent);
+
+    if (text.length() == 0) return nil;
+    if (text.slice(0, 2) == "//") return nil;
+
+    if (this.isWordAt(text, 0, "class")) {
+      var parsed = this.readIdentifier(text, this.skipWhitespace(text, 6));
+      if (parsed == nil) return nil;
+
+      var signature = "class " + parsed["name"];
+      var parent = this.extractExtends(text);
+      if (parent != nil) signature = signature + " extends " + parent;
+
+      return this.makeDecl(parsed["name"], "class", signature,
+        indent + parsed["start"], parsed["length"], nil);
+    }
+
+    if (this.isWordAt(text, 0, "fun")) {
+      var parsed = this.readIdentifier(text, this.skipWhitespace(text, 4));
+      if (parsed == nil) return nil;
+
+      return this.makeDecl(parsed["name"], "function", this.signaturePart(text),
+        indent + parsed["start"], parsed["length"], nil);
+    }
+
+    if (this.isWordAt(text, 0, "var") or this.isWordAt(text, 0, "const")) {
+      var isConst = this.isWordAt(text, 0, "const");
+      var start = 4;
+      if (isConst) start = 6;
+
+      var parsed = this.readIdentifier(text, this.skipWhitespace(text, start));
+      if (parsed == nil) return nil;
+
+      var kind = "variable";
+      if (isConst) kind = "constant";
+
+      return this.makeDecl(parsed["name"], kind, this.signaturePart(text),
+        indent + parsed["start"], parsed["length"], nil);
+    }
+
+    if (!allowMethod) return nil;
+
+    var start = 0;
+    var isStatic = false;
+    if (this.isWordAt(text, 0, "static")) {
+      start = 7;
+      isStatic = true;
+    }
+
+    var parsed = this.readIdentifier(text, this.skipWhitespace(text, start));
+    if (parsed == nil) return nil;
+    if (this.keywords.has(parsed["name"])) return nil;
+
+    var after = this.skipWhitespace(text, start);
+    after = after + parsed["length"];
+    if (after >= text.length()) return nil;
+    if (text[after] != 40) return nil; // '('
+
+    var signature = this.signaturePart(text);
+
+    if (currentClass != nil) {
+      if (isStatic) {
+        signature = "static " + currentClass + "." + signature.slice(7);
+      } else {
+        signature = currentClass + "." + signature;
+      }
+    }
+
+    var kind = "method";
+    if (isStatic) kind = "static method";
+
+    return this.makeDecl(parsed["name"], kind, signature,
+      indent + parsed["start"], parsed["length"], currentClass);
+  }
+
+  parseDeclarationFor(line, symbolName, currentClass, allowMethod) {
+    var decl = this.parseAnyDeclaration(line, currentClass, allowMethod);
+    if (decl == nil) return nil;
+    if (decl["name"] != symbolName) return nil;
+    return decl;
+  }
+
+  extractDocComments(lines, matchLineIndex) {
+    var comments = [];
+    var i = matchLineIndex - 1;
+
+    while (i >= 0) {
+      var line = lines[i].trim();
+      if (line.slice(0, 2) == "//") {
+        comments = [line.slice(2).trim()] + comments;
+        i -= 1;
+      } else {
+        break;
+      }
+    }
+
+    return comments.join("\n");
+  }
+
+  findSymbolInText(symbolName, docText, fileUri) {
+    if (symbolName == nil or symbolName == "") return nil;
+
+    var lines = docText.split("\n");
+    var depth = 0;
+    var currentClass = nil;
+    var classDepth = 0;
+
+    for (var i = 0; i < lines.length(); i += 1) {
+      var line = lines[i];
+      var allowMethod = currentClass != nil and depth == classDepth;
+      var decl = this.parseDeclarationFor(line, symbolName, currentClass, allowMethod);
+
+      if (decl != nil) {
+        return {
+          "uri": fileUri,
+          "line": i,
+          "character": decl["character"],
+          "length": decl["length"],
+          "signature": decl["signature"],
+          "docs": this.extractDocComments(lines, i),
+          "kind": decl["kind"],
+          "name": decl["name"],
+          "container": decl["container"]
+        };
+      }
+
+      depth += this.countCodeBraces(line);
+
+      if (currentClass != nil and depth < classDepth) {
+        currentClass = nil;
+      }
+
+      var classDecl = this.parseAnyDeclaration(line, nil, false);
+      if (classDecl != nil and classDecl["kind"] == "class" and depth > 0) {
+        currentClass = classDecl["name"];
+        classDepth = depth;
+      }
+    }
+
+    return nil;
+  }
+
+  findSymbolInDependencies(symbolName, fileUri, visited) {
+    if (visited == nil) visited = {};
+    if (visited[fileUri] == true) return nil;
+    visited[fileUri] = true;
+
+    var content = this.getDocOrLoadFile(fileUri);
+    if (content == nil) return nil;
+
+    var match = this.findSymbolInText(symbolName, content, fileUri);
+    if (match != nil) return match;
+
+    var lines = content.split("\n");
+    for (var i = 0; i < lines.length(); i += 1) {
+      var reqPath = this.extractRequirePath(lines[i]);
+      if (reqPath != nil) {
+        var targetPath = this.resolvePath(fileUri, reqPath);
+        if (targetPath != nil) {
+          var targetUri = this.uriFromPath(targetPath);
+          var result = this.findSymbolInDependencies(symbolName, targetUri, visited);
+          if (result != nil) return result;
+        }
+      }
+    }
+
+    return nil;
+  }
+
+  // --- location helpers -----------------------------------------------------
+
+  makeLocation(uri, line, character, length) {
+    return {
+      "uri": uri,
+      "range": this.makeRange(line, character, length)
+    };
+  }
+
+  makeRange(line, character, length) {
+    return {
+      "start": { "line": line, "character": character },
+      "end":   { "line": line, "character": character + length }
+    };
+  }
+
+  getWordAtPosition(text, lineNum, charNum) {
+    if (text == nil) return "";
+
+    var lines = text.split("\n");
+    if (lineNum >= lines.length()) return "";
+
+    var line = lines[lineNum];
+    if (charNum >= line.length()) return "";
+
+    var start = charNum;
+    while (start > 0 and this.isIdentChar(line[start - 1])) {
+      start -= 1;
+    }
+
+    var end = charNum;
+    while (end < line.length() and this.isIdentChar(line[end])) {
+      end += 1;
+    }
+
+    return line.slice(start, end);
+  }
+
+  // --- output ---------------------------------------------------------------
 
   sendResponse(id, result) {
     var responseMap = {};
@@ -259,22 +514,37 @@ class LSPServer {
     STDOUT.flush();
   }
 
-  getCompletionsForUri(uri) {
-    var items = [];
+  // --- completion -----------------------------------------------------------
 
-    for (var i = 0; i < this.keywords.length(); i += 1) {
-      items.push(this.makeCompletionItem(this.keywords[i], 14, "Keyword"));
-    }
+  makeCompletionItem(label, kind, detail) {
+    var item = {};
+    item["label"] = label;
+    item["kind"] = kind;
+    item["detail"] = detail;
+    return item;
+  }
 
-    var sourceText = this.documents[uri];
-    if (sourceText != nil) {
-      var visitedFiles = {};
-      visitedFiles[uri] = true;
+  completionKindFor(declKind) {
+    if (declKind == "class") return 7;
+    if (declKind == "function") return 3;
+    if (declKind == "variable") return 6;
+    if (declKind == "constant") return 21;
+    if (declKind == "method" or declKind == "static method") return 2;
+    return 1;
+  }
 
-      var docSymbols = this.extractSymbolsFromSource(sourceText, "current file", visitedFiles);
-      items = items + docSymbols;
-    }
-    return items;
+  declDetail(decl, sourceName, lineNum) {
+    var kind = decl["kind"];
+    var where = sourceName + " line " + lineNum;
+
+    if (kind == "class") return "Class in " + where;
+    if (kind == "function") return "Function in " + where;
+    if (kind == "variable") return "Variable in " + where;
+    if (kind == "constant") return "Constant in " + where;
+
+    var container = decl["container"];
+    if (container == nil) return "Method in " + where;
+    return kind + " of " + container + " in " + where;
   }
 
   getBuiltinCompletions() {
@@ -284,76 +554,732 @@ class LSPServer {
       items.push(this.makeCompletionItem(this.keywords[i], 14, "Keyword"));
     }
 
-    return items;
-  }
+    for (var i = 0; i < this.builtinFunctions.length(); i += 1) {
+      items.push(this.makeCompletionItem(this.builtinFunctions[i], 3, "Built-in function"));
+    }
 
-  getWorkspaceCompletions(uri) {
-    var items = this.getBuiltinCompletions();
-    var text = this.documents[uri];
-    if (text == nil) return items;
-
-    var lines = text.split("\n");
-    for (var i = 0; i < lines.length(); i += 1) {
-      var line = lines[i].trim();
-
-      if (line.slice(0, 4) == "fun ") {
-        var parts = line.split(" ");
-        if (parts.length() > 1) {
-          var name = parts[1].split("(")[0];
-          items.push(this.makeCompletionItem(name, 3, "Function defined on line " + (i + 1)));
-        }
-      }
-
-      if (line.slice(0, 4) == "var ") {
-        var parts = line.split(" ");
-        if (parts.length() > 1) {
-          var name = parts[1].split("=")[0].trim();
-          items.push(this.makeCompletionItem(name, 6, "Variable defined on line " + (i + 1)));
-        }
-      }
-
-      if (line.slice(0, 6) == "class ") {
-        var parts = line.split(" ");
-        if (parts.length() > 1) {
-          var name = parts[1].trim();
-          items.push(this.makeCompletionItem(name, 7, "Class defined on line " + (i + 1)));
-        }
-      }
+    for (var i = 0; i < this.builtinClasses.length(); i += 1) {
+      items.push(this.makeCompletionItem(this.builtinClasses[i], 7, "Built-in class"));
     }
 
     return items;
   }
+
+  getCompletionsForUri(uri) {
+    var items = this.getBuiltinCompletions();
+    var sourceText = this.documents[uri];
+
+    if (sourceText != nil) {
+      var visitedFiles = {};
+      visitedFiles[uri] = true;
+      items = items + this.extractSymbolsFromSource(sourceText, uri, visitedFiles);
+    }
+
+    return items;
+  }
+
+  extractSymbolsFromSource(text, uri, visitedFiles) {
+    var symbols = [];
+    if (text == nil) return symbols;
+
+    var sourceName = this.filePathFromUri(uri);
+    var lines = text.split("\n");
+    var depth = 0;
+    var currentClass = nil;
+    var classDepth = 0;
+
+    for (var i = 0; i < lines.length(); i += 1) {
+      var line = lines[i];
+      var allowMethod = currentClass != nil and depth == classDepth;
+      var decl = this.parseAnyDeclaration(line, currentClass, allowMethod);
+
+      if (decl != nil) {
+        symbols.push(this.makeCompletionItem(decl["name"],
+          this.completionKindFor(decl["kind"]),
+          this.declDetail(decl, sourceName, i + 1)));
+      }
+
+      var reqPath = this.extractRequirePath(line);
+      if (reqPath != nil) {
+        symbols = symbols + this.loadRequiredSymbols(reqPath, uri, visitedFiles);
+      }
+
+      depth += this.countCodeBraces(line);
+
+      if (currentClass != nil and depth < classDepth) {
+        currentClass = nil;
+      }
+
+      var classDecl = this.parseAnyDeclaration(line, nil, false);
+      if (classDecl != nil and classDecl["kind"] == "class" and depth > 0) {
+        currentClass = classDecl["name"];
+        classDepth = depth;
+      }
+    }
+
+    return symbols;
+  }
+
+  loadRequiredSymbols(reqPath, currentUri, visitedFiles) {
+    var targetPath = this.resolvePath(currentUri, reqPath);
+    if (targetPath == nil) return [];
+
+    var targetUri = this.uriFromPath(targetPath);
+    if (visitedFiles[targetUri] == true) return [];
+    visitedFiles[targetUri] = true;
+
+    var content = this.getDocOrLoadFile(targetUri);
+    if (content == nil) return [];
+
+    return this.extractSymbolsFromSource(content, targetUri, visitedFiles);
+  }
+
+  // --- document symbols and workspace scanning -----------------------------
+
+  symbolKindFor(declKind) {
+    if (declKind == "class") return 5;
+    if (declKind == "function") return 12;
+    if (declKind == "variable") return 13;
+    if (declKind == "constant") return 14;
+    if (declKind == "method" or declKind == "static method") return 6;
+    return 13;
+  }
+
+  makeSymbolInformation(decl, uri, line) {
+    var info = {};
+    info["name"] = decl["name"];
+    info["kind"] = this.symbolKindFor(decl["kind"]);
+    info["location"] = this.makeLocation(uri, line, decl["character"], decl["length"]);
+
+    if (decl["container"] != nil) {
+      info["containerName"] = decl["container"];
+    }
+
+    return info;
+  }
+
+  extractDocumentSymbols(text, uri) {
+    var symbols = [];
+    if (text == nil) return symbols;
+
+    var lines = text.split("\n");
+    var depth = 0;
+    var currentClass = nil;
+    var classDepth = 0;
+
+    for (var i = 0; i < lines.length(); i += 1) {
+      var line = lines[i];
+      var allowMethod = currentClass != nil and depth == classDepth;
+      var decl = this.parseAnyDeclaration(line, currentClass, allowMethod);
+
+      if (decl != nil) {
+        symbols.push(this.makeSymbolInformation(decl, uri, i));
+      }
+
+      depth += this.countCodeBraces(line);
+
+      if (currentClass != nil and depth < classDepth) {
+        currentClass = nil;
+      }
+
+      var classDecl = this.parseAnyDeclaration(line, nil, false);
+      if (classDecl != nil and classDecl["kind"] == "class" and depth > 0) {
+        currentClass = classDecl["name"];
+        classDepth = depth;
+      }
+    }
+
+    return symbols;
+  }
+
+  listDirectory(path) {
+    var result = Dir.list(path);
+    if (!result) return [];
+    return result.unwrap();
+  }
+
+  isSkippedDirectory(name) {
+    return this.skippedDirectories.has(name);
+  }
+
+  collectWorkspaceFiles(dirPath, files, visited, depth) {
+    if (depth > this.maxWorkspaceDepth) return;
+    if (files.length() >= this.maxWorkspaceFiles) return;
+
+    var real = Dir.realpath(dirPath);
+    var key = real;
+    if (key == nil) key = dirPath;
+    if (visited[key] == true) return;
+    visited[key] = true;
+
+    var entries = this.listDirectory(dirPath);
+
+    for (var i = 0; i < entries.length(); i += 1) {
+      var name = entries[i];
+      var full = dirPath + "/" + name;
+
+      if (Dir.isdir(full)) {
+        if (!this.isSkippedDirectory(name)) {
+          this.collectWorkspaceFiles(full, files, visited, depth + 1);
+        }
+      } else if (name.ends_with(".lox")) {
+        files.push(full);
+      }
+
+      if (files.length() >= this.maxWorkspaceFiles) return;
+    }
+  }
+
+  getWorkspaceFiles() {
+    var files = [];
+    var visited = {};
+
+    for (var i = 0; i < this.workspaceRoots.length(); i += 1) {
+      this.collectWorkspaceFiles(this.workspaceRoots[i], files, visited, 0);
+    }
+
+    return files;
+  }
+
+  getSearchUris(activeUri) {
+    var uris = [];
+
+    if (activeUri != nil) uris.push(activeUri);
+
+    var openUris = this.documents.keys();
+    for (var i = 0; i < openUris.length(); i += 1) {
+      if (openUris[i] != activeUri and !uris.has(openUris[i])) {
+        uris.push(openUris[i]);
+      }
+    }
+
+    var files = this.getWorkspaceFiles();
+    for (var i = 0; i < files.length(); i += 1) {
+      var uri = this.uriFromPath(files[i]);
+      if (!uris.has(uri) and this.documents[uri] == nil) {
+        uris.push(uri);
+      }
+    }
+
+    return uris;
+  }
+
+  collectSymbolInfos(uri, text, query, results) {
+    var symbols = this.extractDocumentSymbols(text, uri);
+
+    for (var i = 0; i < symbols.length(); i += 1) {
+      if (query == "" or symbols[i]["name"].to_lower().contains(query)) {
+        results.push(symbols[i]);
+      }
+    }
+  }
+
+  // --- occurrences, references, highlights, rename --------------------------
+
+  findOccurrencesInLine(line, name) {
+    var results = [];
+    var i = 0;
+    var inString = false;
+    var quote = 0;
+    var escaped = false;
+
+    while (i < line.length()) {
+      var ch = line[i];
+
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch == 92) {
+          escaped = true;
+        } else if (ch == quote) {
+          inString = false;
+        }
+
+        i += 1;
+        continue;
+      }
+
+      if (ch == 47 and i + 1 < line.length() and line[i + 1] == 47) {
+        break;
+      }
+
+      if (ch == 34 or ch == 39) {
+        inString = true;
+        quote = ch;
+        i += 1;
+        continue;
+      }
+
+      if (this.isIdentStart(ch)) {
+        var start = i;
+        var end = i + 1;
+
+        while (end < line.length() and this.isIdentChar(line[end])) {
+          end += 1;
+        }
+
+        if (line.slice(start, end) == name) {
+          results.push(start);
+        }
+
+        i = end;
+        continue;
+      }
+
+      i += 1;
+    }
+
+    return results;
+  }
+
+  findOccurrences(text, name) {
+    var results = [];
+    var lines = text.split("\n");
+
+    for (var i = 0; i < lines.length(); i += 1) {
+      var positions = this.findOccurrencesInLine(lines[i], name);
+      for (var j = 0; j < positions.length(); j += 1) {
+        results.push({ "line": i, "character": positions[j] });
+      }
+    }
+
+    return results;
+  }
+
+  isDeclarationOccurrence(text, lineNum, character, name) {
+    var lines = text.split("\n");
+    if (lineNum >= lines.length()) return false;
+
+    var depth = 0;
+    var currentClass = nil;
+    var classDepth = 0;
+
+    for (var i = 0; i < lineNum; i += 1) {
+      var line = lines[i];
+      depth += this.countCodeBraces(line);
+
+      if (currentClass != nil and depth < classDepth) {
+        currentClass = nil;
+      }
+
+      var classDecl = this.parseAnyDeclaration(line, nil, false);
+      if (classDecl != nil and classDecl["kind"] == "class" and depth > 0) {
+        currentClass = classDecl["name"];
+        classDepth = depth;
+      }
+    }
+
+    var allowMethod = currentClass != nil and depth == classDepth;
+    var decl = this.parseAnyDeclaration(lines[lineNum], currentClass, allowMethod);
+    if (decl == nil) return false;
+
+    return decl["name"] == name and decl["character"] == character;
+  }
+
+  getCallContext(text, lineNum, charNum) {
+    var lines = text.split("\n");
+    if (lineNum >= lines.length()) return nil;
+
+    var line = lines[lineNum];
+    if (charNum > line.length()) charNum = line.length();
+
+    var stack = [];
+    var inString = false;
+    var quote = 0;
+    var escaped = false;
+    var i = 0;
+
+    while (i < charNum) {
+      var ch = line[i];
+
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch == 92) {
+          escaped = true;
+        } else if (ch == quote) {
+          inString = false;
+        }
+
+        i += 1;
+        continue;
+      }
+
+      if (ch == 47 and i + 1 < line.length() and line[i + 1] == 47) {
+        break;
+      }
+
+      if (ch == 34 or ch == 39) {
+        inString = true;
+        quote = ch;
+      } else if (ch == 40) {
+        stack.push({ "open": i, "parameter": 0 });
+      } else if (ch == 41) {
+        if (stack.length() > 0) stack.pop();
+      } else if (ch == 44 and stack.length() > 0) {
+        var currentCall = stack[stack.length() - 1];
+        currentCall["parameter"] = currentCall["parameter"] + 1;
+      }
+
+      i += 1;
+    }
+
+    if (stack.length() == 0) return nil;
+
+    var current = stack[stack.length() - 1];
+    var end = current["open"] - 1;
+
+    while (end >= 0 and (line[end] == 32 or line[end] == 9)) {
+      end -= 1;
+    }
+
+    var start = end;
+    while (start >= 0 and this.isIdentChar(line[start])) {
+      start -= 1;
+    }
+
+    var name = line.slice(start + 1, end + 1);
+    if (name == "") return nil;
+
+    return {
+      "name": name,
+      "parameter": current["parameter"]
+    };
+  }
+
+  parseSignatureParameters(signature) {
+    var open = signature.find("(");
+    var close = signature.rfind(")");
+    if (open < 0 or close < 0 or close < open) return [];
+
+    var inside = signature.slice(open + 1, close).trim();
+    if (inside == "") return [];
+
+    var raw = inside.split(",");
+    var parameters = [];
+
+    for (var i = 0; i < raw.length(); i += 1) {
+      parameters.push({ "label": raw[i].trim() });
+    }
+
+    return parameters;
+  }
+
+  findReferences(name, activeUri, includeDeclaration) {
+    var locations = [];
+    var uris = this.getSearchUris(activeUri);
+
+    for (var i = 0; i < uris.length(); i += 1) {
+      var uri = uris[i];
+      var text = this.getDocOrLoadFile(uri);
+      if (text == nil) continue;
+
+      var occurrences = this.findOccurrences(text, name);
+      for (var j = 0; j < occurrences.length(); j += 1) {
+        var occurrence = occurrences[j];
+
+        if (!includeDeclaration and this.isDeclarationOccurrence(
+            text, occurrence["line"], occurrence["character"], name)) {
+          continue;
+        }
+
+        locations.push(this.makeLocation(uri, occurrence["line"],
+          occurrence["character"], name.length()));
+      }
+    }
+
+    return locations;
+  }
+
+  // --- request handlers -----------------------------------------------------
+
+  setWorkspaceRoots(params) {
+    this.workspaceRoots = [];
+    if (params == nil) return;
+
+    var rootUri = params["rootUri"];
+    if (rootUri != nil) {
+      var path = this.filePathFromUri(rootUri);
+      if (path != nil and !this.workspaceRoots.has(path)) {
+        this.workspaceRoots.push(path);
+      }
+    }
+
+    var rootPath = params["rootPath"];
+    if (rootPath != nil and !this.workspaceRoots.has(rootPath)) {
+      this.workspaceRoots.push(rootPath);
+    }
+
+    var folders = params["workspaceFolders"];
+    if (folders != nil) {
+      for (var i = 0; i < folders.length(); i += 1) {
+        var folder = folders[i];
+        if (folder != nil and folder["uri"] != nil) {
+          var path = this.filePathFromUri(folder["uri"]);
+          if (path != nil and !this.workspaceRoots.has(path)) {
+            this.workspaceRoots.push(path);
+          }
+        }
+      }
+    }
+
+    if (this.workspaceRoots.length() == 0) {
+      this.workspaceRoots.push(Dir.getcwd());
+    }
+  }
+
+  handleInitialize(id, params) {
+    this.setWorkspaceRoots(params);
+
+    var capabilities = {};
+
+    var syncOptions = {};
+    syncOptions["openClose"] = true;
+    syncOptions["change"] = 1; // 1 = full text sync
+    capabilities["textDocumentSync"] = syncOptions;
+
+    capabilities["definitionProvider"] = true;
+    capabilities["hoverProvider"] = true;
+    capabilities["documentSymbolProvider"] = true;
+    capabilities["workspaceSymbolProvider"] = true;
+    capabilities["referencesProvider"] = true;
+    capabilities["renameProvider"] = true;
+    capabilities["documentHighlightProvider"] = true;
+
+    var signatureOptions = {};
+    signatureOptions["triggerCharacters"] = ["(", ","];
+    capabilities["signatureHelpProvider"] = signatureOptions;
+
+    var completionOptions = {};
+    completionOptions["triggerCharacters"] = [".", ":"];
+    capabilities["completionProvider"] = completionOptions;
+
+    var result = {};
+    result["capabilities"] = capabilities;
+    result["serverInfo"] = { "name": "slox-lsp", "version": VERSION_STRING };
+
+    this.sendResponse(id, result);
+  }
+
+  handleDefinition(id, params) {
+    var uri = params["textDocument"]["uri"];
+    var docText = this.documents[uri];
+    if (docText == nil) { this.sendResponse(id, nil); return; }
+
+    var word = this.getWordAtPosition(docText,
+      params["position"]["line"], params["position"]["character"]);
+    if (word == nil or word == "") { this.sendResponse(id, nil); return; }
+
+    var symbol = this.findSymbolInDependencies(word, uri, {});
+    if (symbol == nil) { this.sendResponse(id, nil); return; }
+
+    this.sendResponse(id, this.makeLocation(symbol["uri"], symbol["line"],
+      symbol["character"], symbol["length"]));
+  }
+
+  handleHover(id, params) {
+    var uri = params["textDocument"]["uri"];
+    var docText = this.documents[uri];
+    if (docText == nil) { this.sendResponse(id, nil); return; }
+
+    var word = this.getWordAtPosition(docText,
+      params["position"]["line"], params["position"]["character"]);
+    if (word == nil or word == "") { this.sendResponse(id, nil); return; }
+
+    var symbol = this.findSymbolInDependencies(word, uri, {});
+    if (symbol == nil) { this.sendResponse(id, nil); return; }
+
+    var hoverText = symbol["signature"];
+    if (symbol["docs"] != "") {
+      hoverText = hoverText + "\n\n" + symbol["docs"];
+    }
+
+    this.sendResponse(id, {
+      "contents": {
+        "kind": "markdown",
+        "value": hoverText
+      }
+    });
+  }
+
+  handleDocumentSymbol(id, params) {
+    var uri = params["textDocument"]["uri"];
+    var docText = this.documents[uri];
+    if (docText == nil) { this.sendResponse(id, []); return; }
+
+    this.sendResponse(id, this.extractDocumentSymbols(docText, uri));
+  }
+
+  handleWorkspaceSymbol(id, params) {
+    var query = "";
+    if (params != nil and params["query"] != nil) {
+      query = params["query"].to_lower();
+    }
+
+    var results = [];
+    var seenFiles = {};
+    var openUris = this.documents.keys();
+
+    for (var i = 0; i < openUris.length(); i += 1) {
+      var uri = openUris[i];
+      var text = this.documents[uri];
+      var path = this.filePathFromUri(uri);
+
+      if (path != nil) seenFiles[path] = true;
+      if (text != nil) this.collectSymbolInfos(uri, text, query, results);
+    }
+
+    var files = this.getWorkspaceFiles();
+    for (var i = 0; i < files.length(); i += 1) {
+      if (results.length() >= 1000) break;
+      if (seenFiles[files[i]] == true) continue;
+
+      var uri = this.uriFromPath(files[i]);
+      var text = this.getDocOrLoadFile(uri);
+      if (text != nil) this.collectSymbolInfos(uri, text, query, results);
+    }
+
+    this.sendResponse(id, results);
+  }
+
+  handleReferences(id, params) {
+    var uri = params["textDocument"]["uri"];
+    var docText = this.documents[uri];
+    if (docText == nil) { this.sendResponse(id, []); return; }
+
+    var word = this.getWordAtPosition(docText,
+      params["position"]["line"], params["position"]["character"]);
+    if (word == nil or word == "") { this.sendResponse(id, []); return; }
+
+    var includeDeclaration = true;
+    var context = params["context"];
+    if (context != nil and context["includeDeclaration"] == false) {
+      includeDeclaration = false;
+    }
+
+    this.sendResponse(id, this.findReferences(word, uri, includeDeclaration));
+  }
+
+  handleDocumentHighlight(id, params) {
+    var uri = params["textDocument"]["uri"];
+    var docText = this.documents[uri];
+    if (docText == nil) { this.sendResponse(id, []); return; }
+
+    var word = this.getWordAtPosition(docText,
+      params["position"]["line"], params["position"]["character"]);
+    if (word == nil or word == "") { this.sendResponse(id, []); return; }
+
+    var occurrences = this.findOccurrences(docText, word);
+    var highlights = [];
+
+    for (var i = 0; i < occurrences.length(); i += 1) {
+      var occurrence = occurrences[i];
+      var kind = 2; // Read
+
+      if (this.isDeclarationOccurrence(docText, occurrence["line"],
+          occurrence["character"], word)) {
+        kind = 3; // Write
+      }
+
+      highlights.push({
+        "range": this.makeRange(occurrence["line"], occurrence["character"], word.length()),
+        "kind": kind
+      });
+    }
+
+    this.sendResponse(id, highlights);
+  }
+
+  handleSignatureHelp(id, params) {
+    var uri = params["textDocument"]["uri"];
+    var docText = this.documents[uri];
+    if (docText == nil) { this.sendResponse(id, nil); return; }
+
+    var context = this.getCallContext(docText,
+      params["position"]["line"], params["position"]["character"]);
+    if (context == nil) { this.sendResponse(id, nil); return; }
+
+    var symbol = this.findSymbolInDependencies(context["name"], uri, {});
+    if (symbol == nil) { this.sendResponse(id, nil); return; }
+
+    var parameters = this.parseSignatureParameters(symbol["signature"]);
+    var activeParameter = context["parameter"];
+    if (activeParameter >= parameters.length() and parameters.length() > 0) {
+      activeParameter = parameters.length() - 1;
+    }
+
+    this.sendResponse(id, {
+      "signatures": [{
+        "label": symbol["signature"],
+        "parameters": parameters
+      }],
+      "activeSignature": 0,
+      "activeParameter": activeParameter
+    });
+  }
+
+  handleRename(id, params) {
+    var uri = params["textDocument"]["uri"];
+    var docText = this.documents[uri];
+    if (docText == nil) { this.sendResponse(id, nil); return; }
+
+    var newName = params["newName"];
+    if (!this.isValidIdentifier(newName)) { this.sendResponse(id, nil); return; }
+
+    var word = this.getWordAtPosition(docText,
+      params["position"]["line"], params["position"]["character"]);
+    if (word == nil or word == "") { this.sendResponse(id, nil); return; }
+
+    var changes = {};
+    var uris = this.getSearchUris(uri);
+    var edited = false;
+
+    for (var i = 0; i < uris.length(); i += 1) {
+      var currentUri = uris[i];
+      var text = this.getDocOrLoadFile(currentUri);
+      if (text == nil) continue;
+
+      var occurrences = this.findOccurrences(text, word);
+      if (occurrences.length() == 0) continue;
+
+      var edits = [];
+      for (var j = 0; j < occurrences.length(); j += 1) {
+        edits.push({
+          "range": this.makeRange(occurrences[j]["line"],
+            occurrences[j]["character"], word.length()),
+          "newText": newName
+        });
+      }
+
+      changes[currentUri] = edits;
+      edited = true;
+    }
+
+    if (!edited) { this.sendResponse(id, nil); return; }
+
+    this.sendResponse(id, { "changes": changes });
+  }
+
+  // --- protocol loop --------------------------------------------------------
 
   handleMessage(msg) {
     var method = msg["method"];
     var id = msg["id"];
 
-    this.log.debug("IN <- Method: " + method + " (id: " +id + ")");
+    this.log.debug("IN <- Method: " + method + " (id: " + id + ")");
 
-    // 1. lifecycle: initialize
     if (method == "initialize") {
-      var capabilities = {};
-
-      var syncOptions = {};
-      syncOptions["openClose"] = true;
-      syncOptions["change"] = 1; // 1 = full text sync
-      capabilities["textDocumentSync"] = syncOptions;
-      capabilities["definitionProvider"] = true;
-      capabilities["hoverProvider"] = true;
-
-      var completionOptions = {};
-      completionOptions["triggerCharacters"] = ["."];
-      capabilities["completionProvider"] = completionOptions;
-
-      var result = {};
-      result["capabilities"] = capabilities;
-      this.sendResponse(id, result);
+      this.handleInitialize(id, msg["params"]);
       return;
     }
 
-    // 2. lifecycle: shutdown
+    if (method == "initialized") {
+      return;
+    }
+
     if (method == "shutdown") {
-      this.log.infi("LSP received shutdown request");
+      this.log.info("LSP received shutdown request");
+      this.shutdownRequested = true;
       this.sendResponse(id, nil);
       return;
     }
@@ -361,11 +1287,9 @@ class LSPServer {
     if (method == "exit") {
       this.log.info("LSP exiting");
       this.running = false;
-      this.log.close();
       return;
     }
 
-    // 3. document sync: didOpen
     if (method == "textDocument/didOpen") {
       var params = msg["params"];
       var doc = params["textDocument"];
@@ -376,71 +1300,69 @@ class LSPServer {
 
     if (method == "textDocument/didClose") {
       var params = msg["params"];
-      var doc = params["textDocument"];
-      var uri = doc["uri"];
-      this.log.trace("didClose received for: " + uri);
-
-      if (this.documents[uri] != nil) {
-        this.documents[uri] = nil;
-      }
+      var uri = params["textDocument"]["uri"];
+      this.documents[uri] = nil;
+      this.log.trace("Closed document: " + uri);
       return;
     }
 
-    // 4. document sync: didChange
     if (method == "textDocument/didChange") {
       var params = msg["params"];
       var uri = params["textDocument"]["uri"];
       var changes = params["contentChanges"];
       if (changes.length() > 0) {
         this.documents[uri] = changes[0]["text"];
-        this.log.trace("Updated document text for " + uri);
       }
       return;
     }
 
-    // 5. completion provider
     if (method == "textDocument/completion") {
       var params = msg["params"];
-      var uri = params["textDocument"]["uri"];
-
-      var items = this.getCompletionsForUri(uri);
-      this.sendResponse(id, items);
+      this.sendResponse(id, this.getCompletionsForUri(params["textDocument"]["uri"]));
       return;
     }
 
     if (method == "textDocument/definition") {
-      var params = msg["params"];
-      this.handleDefinition(id, params);
+      this.handleDefinition(id, msg["params"]);
       return;
     }
-    /*
-      this.log.debug("in textDocument/definition");
-
-      var params = msg["params"];
-      var uri = params["textDocument"]["uri"];
-      var line = params["position"]["line"];
-      var character = params["position"]["character"];
-
-      var docText = this.documents[uri];
-      this.log.debug("before getWordAtPosition()");
-      var word = this.getWordAtPosition(docText, line, character);
-      this.log.debug("after getWordAtPosition()");
-
-      if (word != "") {
-        var location = this.findSymbolDefinition(word, uri);
-        this.log.debug("Definition match: " + Json.to_string(location));
-        this.sendResponse(id, location);
-      } else {
-        this.log.debug("No symbol found under cursor, sending null response");
-        this.sendResponse(id, nil);
-      }
-      return;
-    }
-    */
 
     if (method == "textDocument/hover") {
-      var params = msg["params"];
-      this.handleHover(id, params);
+      this.handleHover(id, msg["params"]);
+      return;
+    }
+
+    if (method == "textDocument/documentSymbol") {
+      this.handleDocumentSymbol(id, msg["params"]);
+      return;
+    }
+
+    if (method == "workspace/symbol") {
+      this.handleWorkspaceSymbol(id, msg["params"]);
+      return;
+    }
+
+    if (method == "textDocument/references") {
+      this.handleReferences(id, msg["params"]);
+      return;
+    }
+
+    if (method == "textDocument/documentHighlight") {
+      this.handleDocumentHighlight(id, msg["params"]);
+      return;
+    }
+
+    if (method == "textDocument/signatureHelp") {
+      this.handleSignatureHelp(id, msg["params"]);
+      return;
+    }
+
+    if (method == "textDocument/rename") {
+      this.handleRename(id, msg["params"]);
+      return;
+    }
+
+    if (method == "$/cancelRequest") {
       return;
     }
 
@@ -450,513 +1372,29 @@ class LSPServer {
     }
   }
 
-  // Find symbolName in docText
-  findSymbolInText(symbolName, docText, fileUri) {
-    if (symbolName == nil or symbolName == "") return nil;
-
-    var lines = docText.split("\n");
-    var currentClass = nil;
-
-    for (var i = 0; i < lines.length(); i += 1) {
-      var line = lines[i];
-      var trimmed = line.trim();
-
-      // trace current class context
-      if (trimmed.slice(0, 6) == "class ") {
-        var rest = trimmed.slice(6).trim();
-        var spacePos = rest.find(" ");
-        var bracePos = rest.find("{");
-
-        if (spacePos != nil) {
-          currentClass = rest.slice(0, spacePos);
-        } else if (bracePos != nil) {
-          currentClass = rest.slice(0, bracePos).trim();
-        } else {
-          currentClass = rest;
-        }
-      }
-
-      var pos = trimmed.find(symbolName);
-      if (pos != nil) {
-        var endPos = pos + symbolName.length();
-
-        // check declaration (class, fun, var)
-        var isDecl = (trimmed.slice(0, 6) == "class ") or
-          (trimmed.slice(0, 4) == "fun ") or
-          (trimmed.slice(0, 4) == "var ");
-
-        // check class methods (starts at index 0 of trimmed line and followed by '('
-        var isMethod = false;
-        if (pos == 0 and endPos < trimmed.length()) {
-          var ch = trimmed[endPos];
-          if (ch == '(') {
-            isMethod = true;
-          }
-        }
-
-        var isMatch = false;
-        if (isDecl or isMethod) {
-          if (endPos >= trimmed.length()) {
-            isMatch = true;
-          } else {
-            var nextChar = trimmed[endPos];
-            if (nextChar == ' ' or nextChar == '(' or nextChar == '{' or nextChar == ';' or nextChar == ':') {
-              isMatch = true;
-            }
-          }
-        }
-
-        if (isMatch) {
-          var origPos = line.find(symbolName);
-          if (origPos == nil) origPos = 0;
-
-          var signature = trimmed;
-          if (signature.slice(-1) == "{") {
-            signature = signature.slice(0, -1).trim();
-          }
-
-          if (isMethod and currentClass != nil) {
-            signature = currentClass + "." + signature;
-          }
-
-          var docs = this.extractDocComments(lines, i);
-
-          return {
-            "uri": fileUri,
-            "line": i,
-            "character": origPos,
-            "length": symbolName.length(),
-            "signature": signature,
-            "docs": docs
-          };
-        }
-      }
-    }
-
-    return nil;
-  }
-
-  findSymbolInDependencies(symbolName, fileUri, visited) {
-    if (visited == nil) visited = {};
-    if (visited[fileUri] == true) return nil;
-    visited[fileUri] = true;
-
-    var content = this.getDocOrLoadFile(fileUri);
-    if (content == nil) return nil;
-
-    // 1. check current file
-    var match = this.findSymbolInText(symbolName, content, fileUri);
-    if (match != nil) return match;
-
-    // 2. scan requirements recursively
-    var lines = content.split("\n");
-    for (var i = 0; i < lines.length(); i += 1) {
-      var line = lines[i].trim();
-      if (line.slice(0, 8) == "require(") {
-        var reqPath = this.extractRequirePath(line);
-        if (reqPath != nil) {
-          var targetPath = this.resolvePath(fileUri, reqPath);
-          if (targetPath != nil) {
-            var targetUri = "file://" + targetPath;
-            var result = this.findSymbolInDependencies(symbolName, targetUri, visited);
-            if (result != nil) return result;
-          }
-        }
-      }
-    }
-    return nil;
-  }
-
-  extractDocComments(lines, matchLineIndex) {
-    var comments = [];
-    var i = matchLineIndex - 1;
-
-    while (i >= 0) {
-      var line = lines[i].trim();
-      if (line.slice(0, 2) == "//") {
-        var commentBody = line.slice(2).trim();
-        comments = [commentBody] + comments;
-        i = i - 1;
-      } else {
-        break;
-      }
-    }
-
-    if (comments.length() == 0) return "";
-
-    return "\n---\n" + comments.join("\n");
-  }
-
-  findSymbolHover(symbolName, docText) {
-    if (symbolName == nil or symbolName == "") {
-      this.log.trace("findSymbolHover: empty or nil symbolName");
-      return nil;
-    }
-
-    var lines = docText.split("\n");
-    this.log.trace("findSymbolHover: scanning " + lines.length() + " lines for '" + symbolName + "'");
-
-    for (var i = 0; i < lines.length(); i += 1) {
-      var line = lines[i];
-      var trimmed = line.trim();
-      var isMatch = false;
-
-      var pos = trimmed.find(symbolName);
-      if (pos != nil) {
-        this.log.trace("  L" + i + " found '" + symbolName + "' in trimmed line: '" + trimmed + "' at pos=" + pos);
-
-        var endPos = pos + symbolName.length();
-
-        // 1. explicit declarations: class x, fun x, var x
-        var isDecl = (trimmed.slice(0, 6) == "class ") or
-            (trimmed.slice(0, 4) == "fun ") or
-            (trimmed.slice(0, 4) == "var ");
-
-        // 2. class method signature: name followed immediately by '('
-        var isMethod = false;
-        if (pos == 0 and endPos < trimmed.length()) {
-          var ch = trimmed[endPos];
-          this.log.trace("    L" + i + " isMethod evaluation: pos=0, char at endPos(" + endPos + ")=" + chr(ch));
-          if (ch == '(') {
-            isMethod = true;
-          }
-        }
-
-        this.log.trace("  L" + i + " flags: isDecl=" + isDecl + " isMethod=" + isMethod);
-
-
-        if (isDecl or isMethod) {
-          var endPos = pos + symbolName.length();
-          if (endPos >= trimmed.length()) {
-            isMatch = true;
-          } else {
-            var nextChar = trimmed[endPos];
-            this.log.trace("    L" + i + " checking boundary nextChar=" + chr(nextChar));
-            if (nextChar == ' ' or nextChar == '(' or nextChar == '{' or nextChar == ';' or nextChar == ':') {
-              isMatch = true;
-            }
-          }
-        }
-      }
-
-      this.log.trace("    L" + i + " isMatch=" + isMatch);
-
-      if (isMatch) {
-        this.log.trace("    L" + i + " MATCH CONFIRMED! Processing signature...");
-        var signature = trimmed;
-        if (signature.slice(-1) == "{") {
-          signature = signature.slice(0, -1).trim();
-        }
-
-        this.log.trace("    L" + i + " extracting doc comments for line " + i);
-        var docs = "";
-        if (this.extraDocComments != nil) {
-          docs = this.extractDocComments(lines, i);
-        } else {
-          this.log.trace("    L" + i + " extraDocComments is nil or missing!");
-        }
-
-        this.log.trace("    L" + i + " final result signature: '" + signature + "'");
-        //return "```slox\n" + signature + "\n```" + docs;
-        // send plain signature line directly without backticks
-        return signature + docs;
-      }
-    }
-    this.log.trace("findSymbolHover: finished loop without finding match for '" + symbolName +"'");
-    return nil;
-  }
-
-  extraDocComments(lines, targetLineIndex) {
-    var comments = [];
-    var currIndex = targetLineIndex - 1;
-
-    while (currIndex >= 0) {
-      var line = lines[currIndex].trim();
-      if (line.slice(0, 2) == "//") {
-        var commentText = line.slice(2).trim();
-        comments.push(commentText);
-        currIndex -= 1;
-      } else {
-        break;
-      }
-
-      if (comments.length() == 0) return "";
-
-      var docStr = "\n\n";
-      docStr = docStr + comments.reverse() + "\n";
-      return docStr;
-    }
-  }
-
-  searchHoverInFile(symbolName, fileContent, fileUri, visitedFiles) {
-    this.log.trace("searchHoverInFile: enter uri=" + fileUri);
-
-    var hoverText = this.findSymbolHover(symbolName, fileContent);
-    if (hoverText != nil) {
-      this.log.trace("searchHoverInFile: match found in " + fileUri);
-      return hoverText;
-    }
-
-    var lines = fileContent.split("\n");
-    for (var i = 0; i < lines.length(); i += 1) {
-      var line = lines[i].trim();
-
-      if (line.slice(0, 8) == "require(") {
-        var reqPath = this.extractRequirePath(line);
-        this.log.trace("searchHoverInFile: found require path '" + reqPath + "'");
-
-        if (reqPath != nil) {
-          this.log.trace("searchHoverInFile: resolved path -> '" + reqPath + "'");
-          var targetPath = this.resolvePath(fileUri, reqPath);
-
-          if (targetPath != nil) {
-            var targetUri = "file://" + targetPath;
-
-            if (visitedFiles[targetUri] != true) {
-              visitedFiles[targetUri] = true;
-              this.log.trace("searchHoverInFile: loading file " + targetPath);
-
-              var depContent = File.load(targetPath);
-              if (depContent != nil) {
-                var match = this.searchHoverInFile(symbolName, depContent, targetUri, visitedFiles);
-                if (match != nil) return match;
-              } else {
-                this.log.error("searchHoverInFile: File.load returned nil for " + targetPath);
-              }
-            } else {
-              this.log.trace("searchHoverInFile: skipping already visited file " + targetUri);
-            }
-          }
-        }
-      }
-    }
-    this.log.trace("searchHoverInFile: exit (no match) uri=" + fileUri);
-    return nil;
-  }
-
-  searchHoverInDependencies(symbolName, activeContent, activeUri, visitedFiles) {
-    if (visitedFiles == nil) visitedFiles = {};
-    visitedFiles[activeUri] = true;
-
-    this.log.trace("searchHoverInDependencies: starting for symbol '" + symbolName + "'");
-    return this.searchHoverInFile(symbolName, activeContent, activeUri, visitedFiles);
-  }
-
-  handleHover(id, params) {
-    var uri = params["textDocument"]["uri"];
-    var docText = this.documents[uri];
-    if (docText == nil) { this.sendResponse(id, nil); return; }
-
-    var word = this.getWordAtPosition(docText, params["position"]["line"], params["position"]["character"]);
-    if (word == nil or word == "") { this.sendResponse(id, nil); return; }
-
-    var symbol = this.findSymbolInDependencies(word, uri, {});
-    if (symbol == nil) {
-      this.sendResponse(id, nil);
-      return;
-    }
-
-    var hoverText = symbol["signature"];
-    if (symbol["docs"] != "") {
-      hoverText = hoverText + "\n---\n" + symbol["docs"];
-    }
-
-    this.sendResponse(id, {
-        "contents": {
-        "kind": "markdown",
-        "value": hoverText
-        }
-        });
-  }
-
-  // Handle textDocument/definition
-  handleDefinition(id, params) {
-    var uri = params["textDocument"]["uri"];
-    var docText = this.documents[uri];
-    if (docText == nil) { this.sendResponse(id, nil); return; }
-
-    var word = this.getWordAtPosition(docText, params["position"]["line"], params["position"]["character"]);
-    if (word == nil or word == "") { this.sendResponse(id, nil); return; }
-
-    var symbol = this.findSymbolInDependencies(word, uri, {});
-    if (symbol == nil) {
-      this.sendResponse(id, nil);
-      return;
-    }
-
-    var res = {
-      "uri": symbol["uri"],
-      "range": {
-        "start": { "line": symbol["line"], "character": symbol["character"] },
-        "end": { "line": symbol["line"], "character": symbol["character"] + symbol["length"] }
-      }
-    };
-    this.sendResponse(id, res);
-  }
-
-  // Recursive search for symbol definition
-  searchDefinitionInFile(symbolName, fileContent, fileUri, visitedFiles) {
-    var loc = this.findSymbolDefinition(symbolName, fileUri);
-    if (loc != nil) return loc;
-
-    var lines = fileContent.split("\n");
-    for (var i = 0; i < lines.length(); i += 1) {
-      var line = lines[i].trim();
-      if (line.slice(0, 8) == "require(") {
-        var reqPath = this.extractRequirePath(line);
-        if (reqPath != nil) {
-          var targetPath = this.resolvePath(fileUri, reqPath);
-          if (targetPath != nil) {
-            var targetUri = "file://" + targetPath;
-            if (visitedFiles[targetUri] != true) {
-              visitedFiles[targetUri] = true;
-              var depContent = File.load(targetPath);
-              if (depContent != nil) {
-                var match = this.searchDefinitionInFile(symbolName, depContent, targetUri, visitedFiles);
-                if (match != nil) return match;
-              }
-            }
-          }
-        }
-      }
-    }
-    return nil;
-  }
-
-  // Start of recursive search for symbol definition
-  searchDefinitionInDependencies(symbolName, activeContent, activeUri, visitedFiles) {
-    if (visitedFiles == nil) visitedFiles = {};
-    visitedFiles[activeUri] = true;
-
-    return this.searchDefinitionInFile(symbolName, activeContent, activeUri, visitedFiles);
-  }
-
-  getDocOrLoadFile(uri) {
-    if (this.documents[uri] != nil) {
-      return this.documents[uri];
-    }
-
-    var filePath = uri;
-    if (filePath.slice(0, 7) == "file://") {
-      filePath = filePath.slice(7);
-    }
-
-    if (File.exists(filePath)) {
-      return File.load(filePath);
-    }
-
-    return nil;
-  }
-
-  makeCompletionItem(label, kind, detail) {
-    var item = {};
-    item["label"] = label;
-    item["kind"] = kind;
-    item["detail"] = detail;
-    return item;
-  }
-
-  extractSymbolsFromSource(text, sourceFilename, visitedFiles) {
-    var symbols = [];
-    if (text == nil) return symbols;
-
-    var lines = text.split("\n");
-    for (var i = 0; i < lines.length(); i += 1) {
-      var line = lines[i].trim();
-      var lineNum = i + 1;
-
-      if (line.slice(0, 6) == "class ") {
-        var rest = line.slice(6, line.length()).trim();
-        var className = rest.split(" ")[0].split("{")[0].trim();
-        if (className.length() > 0) {
-          var detail = "Class defined in " + sourceFilename + " line " + lineNum;
-          symbols.push(this.makeCompletionItem(className, 7, detail));
-        }
-      }
-
-      if (line.slice(0, 4) == "fun ") {
-        var rest = line.slice(4, line.length()).trim();
-        var fnName = rest.split("(")[0].trim();
-        if (fnName.length() > 0) {
-          var detail = "Function defined in " + sourceFilename + " line " + lineNum;
-          symbols.push(this.makeCompletionItem(fnName, 3, detail));
-        }
-      }
-
-      if (line.slice(0, 4) == "var ") {
-        var rest = line.slice(4, line.length()).trim();
-        var varName = rest.split("=")[0].trim();
-        if (varName.length() > 0) {
-          var detail = "Variable defined in " + sourceFilename + " line " + lineNum;
-          symbols.push(this.makeCompletionItem(varName, 6, detail));
-        }
-      }
-
-      if (line.slice(0, 8) == "require(") {
-        var reqPath = this.extractRequirePath(line);
-        if (reqPath != nil) {
-          var importedSymbols = this.loadRequiredSymbols(reqPath, visitedFiles);
-          symbols = symbols + importedSymbols;
-        }
-      }
-    }
-
-    return symbols;
-  }
-
-  extractRequirePath(line) {
-    var firstQuote = line.find("\"");
-    if (firstQuote == nil) return nil;
-
-    var rest = line.slice(firstQuote + 1, line.length());
-    var secondQuote = rest.find("\"");
-    if (secondQuote == nil) return nil;
-
-    return rest.slice(0, secondQuote);
-  }
-
-  loadRequiredSymbols(relativePath, visitedFiles) {
-    if (visitedFiles[relativePath] == true) return [];
-    visitedFiles[relativePath] = true;
-
-    var searchPaths = [
-      relativePath,
-      "./lib/" + relativePath,
-      "/usr/lib64/slox/lib/" + relativePath
-    ];
-
-    var fileContent = nil;
-
-    for (var i = 0; i < searchPaths.length(); i += 1) {
-      var candidate = searchPaths[i];
-      if (File.exists(candidate)) {
-        fileContent = File.load(candidate);
-        break;
-      }
-    }
-
-    if (fileContent != nil) {
-      return this.extractSymbolsFromSource(fileContent, relativePath, visitedFiles);
-    }
-
-    return [];
-  }
-
   start() {
     this.log.info("Server event loop starting...");
 
     while (this.running) {
       var contentLength = 0;
+      var eof = false;
 
       while (true) {
         var lineres = STDIN.readline();
-        if (!lineres) break;
+        if (!lineres) {
+          eof = true;
+          break;
+        }
 
         var line = lineres.unwrap();
-        if (line == nil or line == "\r\n" or line == "\n") break;
+        if (line == nil) {
+          eof = true;
+          break;
+        }
+
+        if (line == "\r\n" or line == "\n") break;
 
         line = line.trim();
-
         if (line.length() == 0) break;
 
         if (line.slice(0, 15) == "Content-Length:") {
@@ -967,6 +1405,11 @@ class LSPServer {
         }
       }
 
+      if (eof) {
+        this.log.info("STDIN closed, exiting");
+        break;
+      }
+
       if (contentLength > 0) {
         var readRes = STDIN.read(contentLength);
         if (readRes) {
@@ -974,7 +1417,6 @@ class LSPServer {
           this.log.trace("RAW JSON RECV: " + rawJson);
 
           var message = Json.parse(rawJson);
-
           if (message != nil) {
             this.handleMessage(message);
           } else {
@@ -983,6 +1425,7 @@ class LSPServer {
         }
       }
     }
+
     this.log.info("Server event loop finished");
     this.log.close();
   }
