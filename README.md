@@ -21,7 +21,7 @@ See if a class has a method
   * `__lt__`, `__gt__`, `__le__`, `__ge__`, `__eq__`: Comparison
   * `__geti__`, `__seti__`: Index [] and []=
 
-Strings are ordered lexicographically by byte value with `<`, `<=`, `>`, and `>=`.
+Strings are compared lexicographically by byte value with `<`, `<=`, `>`, and `>=`.
 
 Example:
 ```
