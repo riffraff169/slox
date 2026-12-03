@@ -1,0 +1,9 @@
+var expected = "slox " + VERSION_STRING;
+
+var longOutput = Process.capture("./bin/slox --version").unwrap().trim();
+var shortOutput = Process.capture("./bin/slox -v").unwrap().trim();
+
+print longOutput == expected; // expect: true
+print shortOutput == expected; // expect: true
+print Process.run("./bin/slox --version >/dev/null").ok; // expect: true
+print Process.run("./bin/slox -v >/dev/null").ok; // expect: true
