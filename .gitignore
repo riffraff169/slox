@@ -8,5 +8,6 @@ temp/*
 *.ppm
 *.txt
 !tests/gi/data.txt
+!tests/dir/fixtures/*.txt
 /*.lox
 .*.swp

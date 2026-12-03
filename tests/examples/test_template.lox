@@ -1,6 +1,6 @@
 require("template.lox");
 
-var tpl = Template("user_profile.html");
+var tpl = Template("tests/examples/user_profile.html");
 
 var data = {
   "title": "User Dashboard",
