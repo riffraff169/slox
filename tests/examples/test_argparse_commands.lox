@@ -1,0 +1,29 @@
+require("argparser.lox");
+
+var parser = ArgParser("tool", "Subcommand test.");
+
+parser.addCommand("host", "Create a host", "host HOST");
+parser.addCommand("user", "Create a user", "user USERS EMAIL PUBKEY");
+parser.addFlag("force", "f", "Replace existing files");
+parser.addOption("config", "c", nil, "Config file", true);
+
+var host_args = parser.parse(["--force", "host", "lmq1"]);
+print host_args.command; // expect: host
+print host_args.args[0]; // expect: lmq1
+print !!host_args["force"]; // expect: true
+print host_args["config"] == nil; // expect: true
+print !parser.helpRequested and parser.parseError == nil; // expect: true
+
+var user_args = parser.parse(["user", "alice,bob", "alice@example.com", "alice.pub", "-c", "config.yml"]);
+print user_args.command; // expect: user
+print user_args.args.length(); // expect: 3
+print user_args.args[1]; // expect: alice@example.com
+print user_args["config"]; // expect: config.yml
+
+var empty_args = parser.parse([]);
+print empty_args.command == nil; // expect: true
+
+var plain_parser = ArgParser("tool", "Plain positional test.");
+var plain_args = plain_parser.parse(["input.txt"]);
+print plain_args.command == nil; // expect: true
+print plain_args.args[0]; // expect: input.txt

@@ -1,5 +1,5 @@
 Name:           slox-all
-Version: 1.16.0
+Version: 1.16.1
 Release: 1%{?dist}
 Summary:        Metapackage for the complete Slox environment
 License:        MIT
@@ -37,6 +37,9 @@ editor plugins, standard libraries, and associated tools.
 # No files owned directly by metapackage
 
 %changelog
+* Wed  Dec 02 2026 Lance Dillon <riffraff169@yahoo.com> - 1.16.1-1
+- Add ArgParser subcommand support
+
 * Tue  Dec 01 2026 Lance Dillon <riffraff169@yahoo.com> - 1.16.0-1
 - Merge pull request 'Use local rpmbuild images in RPM workflow' (#35) from build/local-rpmbuild-images into master
 - Merge pull request 'Add parse_vars() stdlib helper' (#36) from add/parse-vars into master

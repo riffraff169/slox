@@ -5,6 +5,11 @@ Class to just hold arguments for ArgParser
 
 ---
 
+## Class: ArgCommand
+Class to hold subcommand information for ArgParser
+
+---
+
 ## Class: ParsedArgs
 Returned from ArgParser as the parsed arguments.
 
@@ -66,6 +71,23 @@ parser.addOption("count", "c", "10", "Number of iterations");
 
 **Optional Arguments:**
   - `Bool: optional`
+
+#### `ArgParser.addCommand(name, help, [usage])`
+Add a subcommand. When commands are registered, the first positional
+argument is treated as the command name and remaining positionals are
+stored in ParsedArgs.args.
+
+**Example:**
+```
+parser.addCommand("host", "Create a host", "host HOST");
+```
+
+**Required Arguments:**
+  - `String: name`
+  - `String: help`
+
+**Optional Arguments:**
+  - `String: usage`
 
 #### `ArgParser.parse(args)`
 Parse the provided args to create the options. Generally will be System.ARGV

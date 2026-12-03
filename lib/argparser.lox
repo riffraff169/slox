@@ -11,12 +11,23 @@ class ArgOption {
   }
 }
 
+//@ ArgCommand
+// Class to hold subcommand information for ArgParser
+class ArgCommand {
+  init(name, help, usage = nil) {
+    this.name = name;
+    this.help = help;
+    this.usage = usage;
+  }
+}
+
 //@ ParsedArgs
 // Returned from ArgParser as the parsed arguments.
 class ParsedArgs {
   init() {
     this.opts = {};
     this.args = [];
+    this.command = nil;
   }
 
   __seti__(key, val) {
@@ -61,6 +72,10 @@ class ArgParser {
 
     this.optionList = [];
     this.flagMap = {};
+    this.commandList = [];
+    this.commandMap = {};
+    this.helpRequested = false;
+    this.parseError = nil;
 
     this.addFlag("help", "h", "Show this help message");
   }
@@ -92,6 +107,26 @@ class ArgParser {
     this.registerOption(opt);
   }
 
+  //: addCommand
+  // Add a subcommand. When commands are registered, the first positional
+  // argument is treated as the command name and remaining positionals are
+  // stored in ParsedArgs.args.
+  // Example: parser.addCommand("host", "Create a host", "host HOST");
+  // Requires:
+  //   String: name
+  //   String: help
+  // Optional:
+  //   String: usage
+  addCommand(name, help, usage = nil) {
+    var command = ArgCommand(name, help, usage);
+    this.commandList.push(command);
+    this.commandMap[name] = command;
+  }
+
+  findCommand(name) {
+    return this.commandMap[name];
+  }
+
   registerOption(opt) {
     this.optionList.push(opt);
 
@@ -107,10 +142,25 @@ class ArgParser {
   }
 
   printHelp() {
-    print "Usage: " + this.programName + " [options] [positional args...]";
+    var usage = this.commandList.length() > 0
+        ? "[options] <command> [args...]"
+        : "[options] [positional args...]";
+
+    print "Usage: " + this.programName + " " + usage;
     if (this.description != nil) {
       print this.description + "\n";
     }
+
+    if (this.commandList.length() > 0) {
+      print "Commands:";
+      for (var i = 0; i < this.commandList.length(); i += 1) {
+        var command = this.commandList[i];
+        var commandUsage = command.usage == nil ? command.name : command.usage;
+        print "  " + commandUsage + "\n\t" + command.help;
+      }
+      print "";
+    }
+
     print "Options:";
     for (var i = 0; i < this.optionList.length(); i += 1) {
       var opt = this.optionList[i];
@@ -148,6 +198,8 @@ class ArgParser {
   //   ParsedArgs
   parse(args) {
     var parsed = ParsedArgs();
+    this.helpRequested = false;
+    this.parseError = nil;
 
     for (var i = 0; i < this.optionList.length(); i += 1) {
       var opt = this.optionList[i];
@@ -171,6 +223,7 @@ class ArgParser {
 
         if (opt != nil) {
           if (opt.name == "help") {
+            this.helpRequested = true;
             this.printHelp();
             return nil;
           }
@@ -183,7 +236,8 @@ class ArgParser {
               parsed.set(opt.name, args[idx + 1]);
               idx += 2;
             } else {
-              print "Error: Option '" + arg + "' requires a value.";
+              this.parseError = "Option '" + arg + "' requires a value.";
+              print "Error: " + this.parseError;
               this.printHelp();
               return nil;
             }
@@ -198,11 +252,26 @@ class ArgParser {
     for (var i = 0; i < this.optionList.length(); i += 1) {
       var opt = this.optionList[i];
       if (!opt.optional and parsed.get(opt.name) == nil) {
-        print "Error: Missing required option '--" + opt.name + "'";
+        this.parseError = "Missing required option '--" + opt.name + "'";
+        print "Error: " + this.parseError;
         this.printHelp();
         return nil;
       }
     }
+
+    if (this.commandList.length() > 0 and parsed.args.length() > 0) {
+      var command = this.findCommand(parsed.args[0]);
+      if (command == nil) {
+        this.parseError = "Unknown command '" + parsed.args[0] + "'.";
+        print "Error: " + this.parseError;
+        this.printHelp();
+        return nil;
+      }
+
+      parsed.command = command.name;
+      parsed.args = parsed.args.slice(1);
+    }
+
     return parsed;
   }
 }
