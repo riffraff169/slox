@@ -14,6 +14,8 @@ if (args != nil) {
   print "Verbose mode: " + !!args["verbose"];
   print "Output file:  " + args["output"];
   print "Count:        " + args["count"];
+  print "Command nil:  " + (args.command == nil);
+  print "Parse clean:  " + (!parser.helpRequested and parser.parseError == nil);
 
   print "\nPositional Arguments:";
   for (var i = 0; i < args.args.length(); i += 1) {
@@ -24,6 +26,8 @@ if (args != nil) {
 // expect: Verbose mode: true
 // expect: Output file:  out.bin
 // expect: Count:        50
+// expect: Command nil:  true
+// expect: Parse clean:  true
 // expect: 
 // expect: Positional Arguments:
 // expect:   [0]: input1.txt
