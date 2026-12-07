@@ -1,0 +1,74 @@
+// TextViewer example. Run from the repository root:
+//
+//   ./bin/slox examples/textviewer.lox
+//
+// Select text in the window and use the buttons to print either the whole
+// buffer or the selected [start, end) range to the terminal.
+
+require("textviewer.lox");
+
+Gtk.init();
+
+var sample = "TextViewer demo\n"
+  + "\n"
+  + "Select a portion of this text, then press \"Print selection\".\n"
+  + "The library returns copies as ordinary Lox strings.\n"
+  + "\n"
+  + "Offsets are character offsets and ranges are [start, end).\n";
+
+var viewer = TextViewer(sample, {"wrap": true});
+viewer.select(0, 10);
+
+print "initial selection=[" + viewer.selection() + "]";
+print "selection range=" + viewer.selectionRange();
+print "range(0, 9)=[" + viewer.range(0, 9) + "]";
+print "length=" + viewer.length();
+
+var win = Gtk.Window();
+win.title = "TextViewer";
+win.default_width = 520;
+win.default_height = 380;
+
+var box = Gtk.Box();
+box.orientation = Gtk.Orientation.vertical;
+box.spacing = 8;
+box.margin_top = 8;
+box.margin_bottom = 8;
+box.margin_start = 8;
+box.margin_end = 8;
+
+var scrolled = Gtk.ScrolledWindow();
+scrolled.child = viewer.widget;
+scrolled.vexpand = true;
+box.append(scrolled);
+
+var row = Gtk.Box();
+row.orientation = Gtk.Orientation.horizontal;
+row.spacing = 8;
+
+var allBtn = Gtk.Button();
+allBtn.label = "Print whole buffer";
+gi.connect(allBtn, "clicked", fun(btn) {
+  print "whole=[" + viewer.text() + "]";
+});
+
+var selectionBtn = Gtk.Button();
+selectionBtn.label = "Print selection";
+gi.connect(selectionBtn, "clicked", fun(btn) {
+  var range = viewer.selectionRange();
+  if (range == nil) {
+    print "selection=(none)";
+  } else {
+    print "selection[" + range[0] + ", " + range[1] + ")=["
+      + viewer.selection() + "]";
+  }
+});
+
+row.append(allBtn);
+row.append(selectionBtn);
+box.append(row);
+
+win.child = box;
+win.present();
+
+gi.loop();

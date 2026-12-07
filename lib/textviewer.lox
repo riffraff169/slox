@@ -1,0 +1,176 @@
+import "gi";
+
+// Load Gtk once here; the example reuses this module for its window.
+var Gtk = gi.load("Gtk");
+
+//@ TextViewer
+// A small wrapper around Gtk.TextView and its Gtk.TextBuffer with a
+// string-oriented API for reading the whole buffer or a [start, end) range.
+//
+// GTK splits the work in two:
+//   Gtk.TextView    displays the text and owns focus and selection.
+//   Gtk.TextBuffer  owns the text, insertion/deletion, and iterators.
+//
+// `viewer.widget` is the Gtk.TextView and `viewer.buffer` is its TextBuffer,
+// so the full GTK API is still available when needed.
+//
+// Offsets are character offsets, not byte offsets. A GTK text iterator points
+// between characters, so a range is [start, end): it includes start and
+// excludes end.
+//
+// The methods below hide three slox `gi` binding quirks:
+//
+//   1. Calls with GI out arguments return an Array:
+//        [returnValue, out1, out2, ...]
+//      get_start_iter(), get_end_iter(), and get_iter_at_offset() have a void
+//      return plus one out iterator, so they return [nil, TextIter]:
+//
+//        var start = buffer.get_start_iter()[1];
+//
+//   2. get_selection_bounds() returns three entries:
+//        [false, startIter, endIter]   // no selection
+//        [true,  startIter, endIter]   // selection
+//      The iterators are present even when the boolean is false.
+//
+//   3. get_text(start, end, includeHidden) returns a new Lox String. It is a
+//      copy, not a view into the buffer, so it remains valid after the buffer
+//      changes.
+//
+// Required args:
+//   String: text             initial buffer contents (nil means "")
+// Optional:
+//   Map: options
+//
+// Options:
+//   Bool: editable           allow typing (default false)
+//   Bool: monospace          use a monospace font (default true)
+//   Bool: wrap               wrap long lines (default false)
+//   Bool: cursorVisible      show the text cursor (default = editable)
+class TextViewer {
+  init(text, options) {
+    if (options == nil) options = {};
+
+    this.buffer = Gtk.TextBuffer();
+    this.buffer.set_text(text == nil ? "" : text, -1);
+
+    this.view = Gtk.TextView();
+    this.view.buffer = this.buffer;
+    this.view.editable = _tv_option(options, "editable", false);
+    this.view.monospace = _tv_option(options, "monospace", true);
+    this.view.wrap_mode = _tv_option(options, "wrap", false)
+      ? Gtk.WrapMode.WORD_CHAR
+      : Gtk.WrapMode.NONE;
+    this.view.cursor_visible = _tv_option(
+      options, "cursorVisible", this.view.editable);
+
+    this.widget = this.view;
+  }
+
+  //: setText
+  // Replace the entire buffer.
+  // Required args:
+  //   String: text
+  setText(text) {
+    this.buffer.set_text(text == nil ? "" : text, -1);
+  }
+
+  //: text
+  // Return a copy of the entire buffer as a string.
+  // Returns:
+  //   String
+  text() {
+    return this.range(0, this.length());
+  }
+
+  //: range
+  // Return a copy of [start, end) as a string. Offsets are character offsets
+  // and are clamped by GTK. If end <= start the result is "".
+  // Required args:
+  //   Integer: start
+  //   Integer: end
+  // Returns:
+  //   String
+  range(start, end) {
+    if (start < 0) start = 0;
+    if (end < 0) end = 0;
+    if (end <= start) return "";
+
+    var startIter = this.buffer.get_iter_at_offset(start)[1];
+    var endIter = this.buffer.get_iter_at_offset(end)[1];
+    return this.buffer.get_text(startIter, endIter, true);
+  }
+
+  //: length
+  // Return the number of characters in the buffer.
+  // Returns:
+  //   Integer
+  length() {
+    return this.buffer.get_char_count();
+  }
+
+  //: selection
+  // Return the selected text, or "" when nothing is selected.
+  // Returns:
+  //   String
+  selection() {
+    var bounds = this.buffer.get_selection_bounds();
+    if (!bounds[0]) return "";
+    return this.buffer.get_text(bounds[1], bounds[2], true);
+  }
+
+  //: selectionRange
+  // Return the selection as [start, end), or nil when nothing is selected.
+  // Returns:
+  //   Array|nil
+  selectionRange() {
+    var bounds = this.buffer.get_selection_bounds();
+    if (!bounds[0]) return nil;
+    return [bounds[1].get_offset(), bounds[2].get_offset()];
+  }
+
+  //: hasSelection
+  // Return true when at least one character is selected.
+  // Returns:
+  //   Bool
+  hasSelection() {
+    return this.buffer.get_selection_bounds()[0];
+  }
+
+  //: select
+  // Select [start, end) programmatically.
+  // Required args:
+  //   Integer: start
+  //   Integer: end
+  select(start, end) {
+    var startIter = this.buffer.get_iter_at_offset(start)[1];
+    var endIter = this.buffer.get_iter_at_offset(end)[1];
+    this.buffer.select_range(startIter, endIter);
+  }
+
+  //: append
+  // Append text to the end of the buffer.
+  // Required args:
+  //   String: text
+  append(text) {
+    if (text == nil) return;
+    var endIter = this.buffer.get_end_iter()[1];
+    this.buffer.insert(endIter, text, -1);
+  }
+
+  //: setEditable
+  // Change whether the user can type in the view. The cursor follows the
+  // editable state unless cursorVisible was set explicitly.
+  // Required args:
+  //   Bool: editable
+  setEditable(editable) {
+    this.view.editable = editable;
+    this.view.cursor_visible = editable;
+  }
+}
+
+fun _tv_option(options, key, fallback) {
+  if (options != nil and typeof(options) == "Map" and options.has(key)) {
+    return options[key];
+  }
+  return fallback;
+}
