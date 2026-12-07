@@ -1,0 +1,32 @@
+// Tree picker example. Run from the repository root:
+//
+//   ./bin/slox examples/treepicker.lox
+//
+// TreePicker lives in lib/treepicker.lox. Arrays keep their order; maps are
+// sorted; strings are files; {"folder": [...]} is a folder.
+
+require("treepicker.lox");
+
+Gtk.init();
+
+var tree = [
+  {"src": [
+    "main.slox",
+    {"vm": ["chunk.c", "compiler.c"]}
+  ]},
+  {"assets": ["icon.png"]},
+  "README.md"
+];
+
+var picker = TreePicker(tree, fun(selectedPath) {
+  print "Confirmed path: " + selectedPath;
+});
+
+var win = Gtk.Window();
+win.title = "TreePicker";
+win.default_width = 380;
+win.default_height = 440;
+win.child = picker.widget;
+win.present();
+
+gi.loop();
