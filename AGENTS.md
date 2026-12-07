@@ -31,5 +31,6 @@ C implementation of Lox (a bytecode VM derived from clox) with additional native
 - Callback-driven natives must stop when a callback throws; follow the `VM_CALLBACK_*` macros at the top of `src/native.c` and preserve `vm.exceptionThrown`/pending-unwind state instead of resetting the stack.
 - `src/native.h` is generated from `src/native.c` by `src/makeheaders.sh src/native.c`.
 - `tests/`, `examples/`, `lib/` (Lox standard library), and `docs/` are tracked. The API reference is `docs/api_doc.md`; the README link to `docs/api_docs.md` is stale.
+- `docs/rpm-repository.md` is internal-only infrastructure documentation. It is git-ignored and must not be committed or published.
 - Many scratch `.lox`, `.txt`, `.ppm`, and similar files in the repo root are not part of the source tree; leave them alone.
 - `origin` is Gitea only and is used for PR branches/review. `github` is a separate remote for final `master` and tag mirrors; `scripts/bump-version.sh` pushes both.

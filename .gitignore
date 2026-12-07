@@ -11,3 +11,6 @@ temp/*
 !tests/dir/fixtures/*.txt
 /*.lox
 .*.swp
+
+# Internal architecture notes: keep locally, never commit or publish.
+docs/rpm-repository.md
