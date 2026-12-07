@@ -4,6 +4,8 @@ See docs/api_docs.md for class api.
 
 For the X11 + Cairo drawing and plotting library, see docs/canvas.md.
 
+For the GTK text viewer library, see docs/textviewer.md.
+
 RPM packages split the shared Lox libraries, feature libraries, examples, and
 applications into subpackages. Curated applications are installed under
 `/usr/share/slox/apps` with prefixed commands: `slox-xxd`, `slox-elf-info`,
