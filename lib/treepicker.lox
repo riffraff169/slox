@@ -1,0 +1,220 @@
+import "gi";
+
+// Load Gtk once here; the example reuses this module for its window.
+var Gtk = gi.load("Gtk");
+
+//@ TreePicker
+// A multi-level, expandable tree picker built from GTK widgets.
+//
+// The input mixes three shapes:
+//   "README.md"                  -> file
+//   {"src": [ ... ]}             -> folder; key is the name, value is children
+//   [ ... ]                      -> ordered list of the above
+//
+// Arrays keep their written order. Maps are sorted (directories first, then
+// files) because slox map iteration follows hash order, not insertion order.
+// A map value can also be another map, with nil meaning a file:
+//   {"src": {"main.slox": nil, "vm": {...}}}
+//
+// The picker widget is exposed as `picker.widget`.
+class TreePicker {
+  //: init
+  // Build the picker widget from a tree description.
+  // Requires:
+  //   Array|Map: tree
+  //   Function: onConfirm
+  init(tree, onConfirm) {
+    this.tree = tree;
+    this.onConfirm = onConfirm;
+    this.selectedPath = nil;
+    this.selectedButton = nil;
+
+    this.statusLabel = Gtk.Label();
+    this.statusLabel.xalign = 0;
+    this.statusLabel.label = "Selected: (none)";
+
+    var self = this;
+
+    var rootBox = Gtk.Box();
+    rootBox.orientation = Gtk.Orientation.vertical;
+    rootBox.spacing = 8;
+    rootBox.margin_top = 8;
+    rootBox.margin_bottom = 8;
+    rootBox.margin_start = 8;
+    rootBox.margin_end = 8;
+
+    var treeBox = Gtk.Box();
+    treeBox.orientation = Gtk.Orientation.vertical;
+    treeBox.spacing = 2;
+    this.buildChildren(treeBox, tree, "", 0);
+
+    var scrolled = Gtk.ScrolledWindow();
+    scrolled.child = treeBox;
+    scrolled.vexpand = true;
+    scrolled.min_content_height = 300;
+
+    var okBtn = Gtk.Button();
+    okBtn.label = "OK";
+    gi.connect(okBtn, "clicked", fun(btn) {
+      if (self.selectedPath != nil and self.onConfirm != nil) {
+        self.onConfirm(self.selectedPath);
+      }
+    });
+
+    var buttonRow = Gtk.Box();
+    buttonRow.orientation = Gtk.Orientation.horizontal;
+    buttonRow.spacing = 8;
+    buttonRow.halign = Gtk.Align.END;
+    buttonRow.append(this.statusLabel);
+    buttonRow.append(okBtn);
+
+    rootBox.append(scrolled);
+    rootBox.append(buttonRow);
+    this.widget = rootBox;
+  }
+
+  //: select
+  // Select a path and highlight its row.
+  // Requires:
+  //   String: path
+  //   Widget: button
+  select(path, button) {
+    if (this.selectedButton != nil) {
+      this.selectedButton.remove_css_class("suggested-action");
+    }
+
+    this.selectedPath = path;
+    this.selectedButton = button;
+    button.add_css_class("suggested-action");
+    this.statusLabel.label = "Selected: " + path;
+  }
+
+  // Build the children of a folder. `spec` is an array, map, or file name.
+  buildChildren(parent, spec, parentPath, depth) {
+    if (spec == nil) {
+      return;
+    }
+
+    var self = this;
+    var kind = typeof(spec);
+
+    if (kind == "Array") {
+      for (var i = 0; i < spec.length(); i += 1) {
+        var item = spec[i];
+        var itemKind = typeof(item);
+
+        if (itemKind == "String") {
+          self.buildNode(parent, item, nil, parentPath, depth);
+        } else if (itemKind == "Map") {
+          self.buildMap(parent, item, parentPath, depth);
+        } else if (itemKind == "Array") {
+          self.buildChildren(parent, item, parentPath, depth);
+        }
+      }
+      return;
+    }
+
+    if (kind == "Map") {
+      self.buildMap(parent, spec, parentPath, depth);
+    }
+  }
+
+  // A map entry is "name": children, where children is nil (file) or a
+  // nested array/map (folder).
+  buildMap(parent, map, parentPath, depth) {
+    var self = this;
+
+    var names = map.keys();
+    names.sort(fun(a, b) {
+      var aIsDir = map[a] != nil;
+      var bIsDir = map[b] != nil;
+      if (aIsDir != bIsDir) {
+        if (aIsDir) {
+          return -1;
+        }
+        return 1;
+      }
+      if (a < b) {
+        return -1;
+      }
+      if (a > b) {
+        return 1;
+      }
+      return 0;
+    });
+
+    for (var i = 0; i < names.length(); i += 1) {
+      var name = names[i];
+      self.buildNode(parent, name, map[name], parentPath, depth);
+    }
+  }
+
+  // Build one row and, for a folder, recurse into its children.
+  buildNode(parent, name, spec, parentPath, depth) {
+    var self = this;
+
+    var fullPath = name;
+    if (parentPath != "") {
+      fullPath = parentPath + "/" + name;
+    }
+
+    var row = Gtk.Box();
+    row.orientation = Gtk.Orientation.horizontal;
+    row.spacing = 4;
+    row.margin_start = depth * 18;
+    row.margin_top = 2;
+    row.margin_bottom = 2;
+
+    var childBox = nil;
+    var toggle = nil;
+
+    if (spec != nil) {
+      toggle = Gtk.Button();
+      toggle.label = ">";
+      toggle.has_frame = false;
+      toggle.width_request = 24;
+
+      childBox = Gtk.Box();
+      childBox.orientation = Gtk.Orientation.vertical;
+      childBox.spacing = 2;
+      childBox.visible = false;
+      self.buildChildren(childBox, spec, fullPath, depth + 1);
+
+      gi.connect(toggle, "clicked", fun(btn) {
+        childBox.visible = !childBox.visible;
+        btn.label = childBox.visible ? "v" : ">";
+      });
+    } else {
+      var spacer = Gtk.Box();
+      spacer.width_request = 24;
+      toggle = spacer;
+    }
+
+    row.append(toggle);
+
+    var nameBtn = Gtk.Button();
+    nameBtn.has_frame = false;
+    nameBtn.hexpand = true;
+    nameBtn.halign = Gtk.Align.FILL;
+
+    var nameLabel = Gtk.Label();
+    nameLabel.label = name;
+    nameLabel.xalign = 0;
+    nameBtn.set_child(nameLabel);
+
+    gi.connect(nameBtn, "clicked", fun(btn) {
+      self.select(fullPath, btn);
+      if (childBox != nil) {
+        childBox.visible = !childBox.visible;
+        toggle.label = childBox.visible ? "v" : ">";
+      }
+    });
+
+    row.append(nameBtn);
+    parent.append(row);
+
+    if (childBox != nil) {
+      parent.append(childBox);
+    }
+  }
+}
