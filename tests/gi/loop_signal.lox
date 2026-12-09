@@ -1,0 +1,23 @@
+import "gi";
+require("timer.lox");
+
+var pid = Process.pid();
+
+Signal.trap(Signal.USR2, fun(sig) {
+  print "signal";
+  // expect: signal
+});
+
+// Deliver the signal while gi.loop() is idle. The signal callback must not
+// resume the frame that called gi.loop(), so "done" only prints after quit.
+Process.run("(sleep 0.2; kill -USR2 " + pid + ") &");
+
+Timer.setTimeout(500, fun() {
+  print "quitting";
+  // expect: quitting
+  gi.quit();
+});
+
+gi.loop();
+print "done";
+// expect: done
