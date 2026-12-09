@@ -1,5 +1,5 @@
 Name:           slox-all
-Version: 1.16.1
+Version: 1.16.2
 Release: 1%{?dist}
 Summary:        Metapackage for the complete Slox environment
 License:        MIT
@@ -37,6 +37,11 @@ editor plugins, standard libraries, and associated tools.
 # No files owned directly by metapackage
 
 %changelog
+* Tue  Dec 08 2026 Lance Dillon <riffraff169@yahoo.com> - 1.16.2-1
+- Service timers and signals during blocking native calls
+- Add System.run_backend() and System.stop_backend()
+- Pump the GI main loop from System.run_backend()
+
 * Wed  Dec 02 2026 Lance Dillon <riffraff169@yahoo.com> - 1.16.1-1
 - Add ArgParser subcommand support
 
