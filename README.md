@@ -119,8 +119,14 @@ var Gtk = gi.load("Gtk");   // load a namespace; optional second arg is the vers
 gi.connect(obj, "clicked", fun(sender) { ... });
 gi.emit(obj, "activate", nil);
 gi.disconnect(obj, handlerId);
-gi.loop();                  // run the GLib main loop
+gi.loop();                  // run the GLib main loop explicitly
 gi.quit();
+```
+
+`System.run_backend()` is the general keep-alive: it services timers and
+signals and pumps the GI main context when the module is loaded. Call it at the
+end of a script instead of writing a `while (true)` loop; `System.stop_backend()`
+or `gi.quit()` makes it return.
 ```
 
 `connect` returns a handler id. Signal callbacks receive the emitter first,

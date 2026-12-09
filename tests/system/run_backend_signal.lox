@@ -1,0 +1,15 @@
+// SIGTERM is not trapped, so System.run_backend() installs a handler that
+// stops the backend cleanly instead of killing the process.
+require("timer.lox");
+
+print "start";
+
+Timer.setTimeout(50, fun() {
+  Process.run("kill -TERM " + Process.pid());
+});
+
+System.run_backend();
+print "returned";
+
+// expect: start
+// expect: returned

@@ -1,0 +1,20 @@
+require("timer.lox");
+
+at_exit(fun() {
+  print "at_exit";
+});
+
+print "start";
+
+Timer.setTimeout(50, fun() {
+  print "timer";
+  System.stop_backend();
+});
+
+System.run_backend();
+print "returned";
+
+// expect: start
+// expect: timer
+// expect: returned
+// expect: at_exit

@@ -37,91 +37,6 @@
 #include "vm.h"
 #include "version.h"
 
-// Cooperative event servicing for blocking native calls. The VM only checks
-// timers/signals every N instructions, so a long blocking call would otherwise
-// freeze them for its whole duration. These helpers poll in short slices and
-// dispatch due timers and signals between slices.
-#define SLOX_EVENT_SLICE_MS 20
-
-static void sleepMsWithEvents(int64_t totalMs) {
-    struct timespec start;
-    clock_gettime(CLOCK_MONOTONIC, &start);
-
-    for (;;) {
-        serviceEvents();
-
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        int64_t elapsed = (int64_t)(now.tv_sec - start.tv_sec) * 1000
-                        + (int64_t)(now.tv_nsec - start.tv_nsec) / 1000000;
-        int64_t remaining = totalMs - elapsed;
-        if (remaining <= 0) break;
-
-        int64_t slice = remaining > SLOX_EVENT_SLICE_MS
-            ? SLOX_EVENT_SLICE_MS
-            : remaining;
-        struct timespec req = {
-            .tv_sec = (time_t)(slice / 1000),
-            .tv_nsec = (long)(slice % 1000) * 1000000L
-        };
-        // EINTR is fine: the loop services events on the next iteration.
-        nanosleep(&req, NULL);
-    }
-}
-
-// poll() wrapper that services events every SLOX_EVENT_SLICE_MS.
-// timeoutMs < 0 blocks until an fd is ready, 0 polls once, > 0 is an overall
-// deadline.
-static int pollWithEvents(struct pollfd* fds, nfds_t nfds, int timeoutMs) {
-    struct timespec start;
-    if (timeoutMs > 0) clock_gettime(CLOCK_MONOTONIC, &start);
-
-    for (;;) {
-        int slice;
-
-        if (timeoutMs < 0) {
-            slice = SLOX_EVENT_SLICE_MS;
-        } else if (timeoutMs == 0) {
-            slice = 0;
-        } else {
-            struct timespec now;
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            int64_t elapsed = (int64_t)(now.tv_sec - start.tv_sec) * 1000
-                            + (int64_t)(now.tv_nsec - start.tv_nsec) / 1000000;
-            int64_t remaining = (int64_t)timeoutMs - elapsed;
-            if (remaining <= 0) {
-                slice = 0;
-            } else {
-                slice = remaining > SLOX_EVENT_SLICE_MS
-                    ? SLOX_EVENT_SLICE_MS
-                    : (int)remaining;
-            }
-        }
-
-        int result = poll(fds, nfds, slice);
-        int pollErrno = errno;
-        serviceEvents();
-
-        if (result > 0) return result;
-        if (result < 0) {
-            if (pollErrno == EINTR) continue;
-            errno = pollErrno;
-            return result;
-        }
-
-        // result == 0: this slice timed out.
-        if (timeoutMs == 0) return 0;
-
-        if (timeoutMs > 0) {
-            struct timespec now;
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            int64_t elapsed = (int64_t)(now.tv_sec - start.tv_sec) * 1000
-                            + (int64_t)(now.tv_nsec - start.tv_nsec) / 1000000;
-            if (elapsed >= timeoutMs) return 0;
-        }
-    }
-}
-
 // 1. Setup phase: Capture the original depth and current stack pointer
 #define VM_CALLBACK_INIT(oldDepth, stackStart) \
     int oldDepth = vm.nativeExitDepth; \
@@ -9400,6 +9315,33 @@ Value systemSleepNative(int argCount, Value* args) {
 }
 
 //@ System
+//: run_backend
+// Take control of the process and run timers, signals, and module event
+// sources until a stop is requested. Returns when System.stop_backend(),
+// gi.quit(), or an untrapped SIGINT/SIGTERM/SIGHUP stops the backend. Active
+// timers are cancelled on return; use at_exit() for cleanup that must run
+// after the backend ends.
+// Returns:
+//   Nil
+Value systemRunBackendNative(int argCount, Value* args) {
+    if (!backendRun()) {
+        runtimeError("System.run_backend() is already running.");
+    }
+    return NIL_VAL;
+}
+
+//@ System
+//: stop_backend
+// Ask a running System.run_backend() to return. Safe to call from a timer,
+// signal, or module callback.
+// Returns:
+//   Nil
+Value systemStopBackendNative(int argCount, Value* args) {
+    backendRequestStop();
+    return NIL_VAL;
+}
+
+//@ System
 //: get_includes
 // Get include path list
 // Returns:
@@ -9540,6 +9482,8 @@ void initSystemLibrary(int argc, const char* argv[], const char* env[]) {
     defineNativeMethod(systemMeta, "strict", systemStrictNative);
     defineNativeMethod(systemMeta, "warn", systemWarnNative);
     defineNativeMethod(systemMeta, "sleep", systemSleepNative);
+    defineNativeMethod(systemMeta, "run_backend", systemRunBackendNative);
+    defineNativeMethod(systemMeta, "stop_backend", systemStopBackendNative);
     defineNativeMethod(systemMeta, "get_includes", systemGetIncludesNative);
     defineNativeMethod(systemMeta, "add_include", systemAddIncludeNative);
     defineNativeMethod(systemMeta, "remove_include", systemRemoveIncludeNative);

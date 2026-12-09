@@ -252,6 +252,8 @@ Value systemTraceNative(int argCount, Value* args);
 Value systemStrictNative(int argCount, Value* args);
 Value systemWarnNative(int argCount, Value* args);
 Value systemSleepNative(int argCount, Value* args);
+Value systemRunBackendNative(int argCount, Value* args);
+Value systemStopBackendNative(int argCount, Value* args);
 Value systemGetIncludesNative(int argCount, Value* args);
 Value systemAddIncludeNative(int argCount, Value* args);
 Value systemRemoveIncludeNative(int argCount, Value* args);
