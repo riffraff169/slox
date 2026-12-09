@@ -3180,12 +3180,9 @@ static Value giLoopNative(int argCount, Value* args) {
         }
         if (!g_giLoopRunning) break;
 
-        processTimers();
-
-        if (has_pending_signals()) {
-            if (vm.frameCount > 0) run();
-            process_pending_signals();
-        }
+        // Timers and signal callbacks run to completion inside serviceEvents(),
+        // so they must not resume the frame that called gi.loop().
+        serviceEvents();
         if (!g_giLoopRunning) break;
 
         if (!dispatched) {
