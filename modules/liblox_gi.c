@@ -3158,8 +3158,24 @@ static Value giQuitNative(int argCount, Value* args) {
     (void)argCount;
     (void)args;
     g_giLoopRunning = false;
+    backendRequestStop();
     giDestroyToplevelWindows();
     return NIL_VAL;
+}
+
+// Pump the default GMainContext once. System.run_backend() calls this every
+// iteration, so GI events are dispatched with the same latency as timers.
+static bool giBackendPump(void) {
+    GMainContext* context = g_main_context_default();
+    bool dispatched = false;
+
+    while (g_main_context_pending(context)) {
+        g_main_context_iteration(context, FALSE);
+        dispatched = true;
+        if (backendIsStopRequested()) break;
+    }
+
+    return dispatched;
 }
 
 static Value giLoopNative(int argCount, Value* args) {
@@ -3226,6 +3242,7 @@ static Value giInspectNative(int argCount, Value* args) {
 
 void lox_module_init(VM* vm) {
     giInitTables();
+    backendRegisterPump(giBackendPump);
 
     int scope = saveTempScope();
 

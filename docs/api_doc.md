@@ -2890,6 +2890,12 @@ Pause for some time, can be Int or Float
 **Required Arguments:**
   - `Number: duration`
 
+#### `System.run_backend()`
+Take control of the process and run timers, signal callbacks, and module event sources until a stop is requested. Returns when `System.stop_backend()`, `gi.quit()`, or an untrapped `SIGINT`/`SIGTERM`/`SIGHUP` stops the backend. Active timers are cancelled on return; use `at_exit()` for cleanup that must run after the backend ends.
+
+#### `System.stop_backend()`
+Ask a running `System.run_backend()` to return. Safe to call from a timer, signal, or module callback.
+
 #### `System.get_includes()`
 Get include path list
 
@@ -5116,7 +5122,8 @@ Runs the GLib main loop until `gi.quit` is called, for example from a signal
 callback or a timer.
 
 #### `gi.quit()`
-Stops a running `gi.loop` and destroys its toplevel windows.
+Stops a running `gi.loop` or `System.run_backend()` and destroys its toplevel
+windows.
 
 ### Conversion Notes
 - Introspection out arguments are returned after the return value. A function

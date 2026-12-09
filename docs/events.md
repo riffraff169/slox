@@ -11,6 +11,7 @@ where that happens and how blocking native calls cooperate with it.
 | --- | --- |
 | Normal bytecode execution | `run()` calls `processTimers()` and `process_pending_signals()` every `0x3ff` (1024) instructions. |
 | Blocking native calls | The helpers below call `serviceEvents()` between short waits. |
+| `System.run_backend()` | Runs `serviceEvents()` and any registered module pump until a stop is requested. |
 | After the script returns | `runFile()` calls `awaitTimers()`, which services due timers and signals until no timers remain. |
 | GTK / GLib main loop | `gi.loop()` services timers and signals on every iteration. |
 
@@ -27,6 +28,60 @@ Because everything is single-threaded, a timer or signal callback may run in
 the middle of a blocking native call. Callbacks save and restore the VM stack
 and `nativeExitDepth`, so the enclosing native call keeps working, but the
 callback can still observe or mutate whatever the native is working on.
+
+## Keeping the process alive: System.run_backend()
+
+By default slox exits when the script ends, after `awaitTimers()` drains the
+timers that are still active. A script that wants to keep running without a
+`while (true)` loop calls `System.run_backend()` at the end:
+
+```lox
+import "gi";
+
+var window = ...;
+gi.connect(window, "close-request", fun(...) {
+  gi.quit();
+});
+
+System.run_backend();
+// The backend takes control here. Put cleanup in at_exit().
+```
+
+`System.run_backend()` loops and:
+
+- services due timers and pending signal callbacks,
+- calls the pump registered by a loaded module; importing `gi` registers a pump
+  that dispatches the default `GMainContext`, so GTK events run too,
+- sleeps for `SLOX_EVENT_SLICE_MS` (20 ms) between iterations.
+
+It returns when one of these happens:
+
+- `System.stop_backend()` is called, typically from a timer or signal callback,
+- `gi.quit()` is called (for example from a window's close handler),
+- an untrapped `SIGINT`, `SIGTERM`, or `SIGHUP` arrives.
+
+When the backend returns, all active timers are cancelled so the normal
+end-of-script `awaitTimers()` does not restart the event loop. Put work that
+must happen after the backend ends in `at_exit()`:
+
+```lox
+require("timer.lox");
+
+at_exit(fun() {
+  print "shutting down";
+});
+
+Timer.setTimeout(1000, fun() {
+  System.stop_backend();
+});
+
+System.run_backend();
+// "shutting down" runs from the at_exit() hook after the backend returns.
+```
+
+A signal that the script traps with `Signal.trap()` is left alone: the backend
+does not auto-stop for it. The callback can call `System.stop_backend()` when
+it wants the backend to end.
 
 ## Blocking calls that cooperate
 
