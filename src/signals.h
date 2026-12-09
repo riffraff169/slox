@@ -33,6 +33,11 @@ typedef struct {
 Value lox_signal_trap(int argCount, Value* args);
 void process_pending_signals();
 bool has_pending_signals(void);
+
+// Run due timers and pending signal callbacks. This is safe to call from
+// native code as long as any GC-managed object it uses is still reachable
+// from the VM stack (arguments are, because they live on the stack).
+void serviceEvents(void);
 Value timerStopNative(int argCount, Value* args);
 Value timerStartNative(int argCount, Value* args);
 uint64_t getCurrentTimeMs(void);

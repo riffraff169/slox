@@ -1,0 +1,20 @@
+// A signal that arrives while Process.run() is waiting must be dispatched
+// before Process.run() returns. The shell sends the signal and then stays
+// alive briefly so the parent services it while still blocked.
+var got = 0;
+
+Signal.trap(Signal.USR2, fun(sig) {
+  got = got + 1;
+  print "got";
+});
+
+print "before";
+
+Process.run("kill -USR2 " + Process.pid() + "; sleep 0.2");
+
+print "after got=" + got;
+
+// expected output, in execution order
+// expect: before
+// expect: got
+// expect: after got=1

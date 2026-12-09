@@ -37,6 +37,91 @@
 #include "vm.h"
 #include "version.h"
 
+// Cooperative event servicing for blocking native calls. The VM only checks
+// timers/signals every N instructions, so a long blocking call would otherwise
+// freeze them for its whole duration. These helpers poll in short slices and
+// dispatch due timers and signals between slices.
+#define SLOX_EVENT_SLICE_MS 20
+
+static void sleepMsWithEvents(int64_t totalMs) {
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+
+    for (;;) {
+        serviceEvents();
+
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int64_t elapsed = (int64_t)(now.tv_sec - start.tv_sec) * 1000
+                        + (int64_t)(now.tv_nsec - start.tv_nsec) / 1000000;
+        int64_t remaining = totalMs - elapsed;
+        if (remaining <= 0) break;
+
+        int64_t slice = remaining > SLOX_EVENT_SLICE_MS
+            ? SLOX_EVENT_SLICE_MS
+            : remaining;
+        struct timespec req = {
+            .tv_sec = (time_t)(slice / 1000),
+            .tv_nsec = (long)(slice % 1000) * 1000000L
+        };
+        // EINTR is fine: the loop services events on the next iteration.
+        nanosleep(&req, NULL);
+    }
+}
+
+// poll() wrapper that services events every SLOX_EVENT_SLICE_MS.
+// timeoutMs < 0 blocks until an fd is ready, 0 polls once, > 0 is an overall
+// deadline.
+static int pollWithEvents(struct pollfd* fds, nfds_t nfds, int timeoutMs) {
+    struct timespec start;
+    if (timeoutMs > 0) clock_gettime(CLOCK_MONOTONIC, &start);
+
+    for (;;) {
+        int slice;
+
+        if (timeoutMs < 0) {
+            slice = SLOX_EVENT_SLICE_MS;
+        } else if (timeoutMs == 0) {
+            slice = 0;
+        } else {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            int64_t elapsed = (int64_t)(now.tv_sec - start.tv_sec) * 1000
+                            + (int64_t)(now.tv_nsec - start.tv_nsec) / 1000000;
+            int64_t remaining = (int64_t)timeoutMs - elapsed;
+            if (remaining <= 0) {
+                slice = 0;
+            } else {
+                slice = remaining > SLOX_EVENT_SLICE_MS
+                    ? SLOX_EVENT_SLICE_MS
+                    : (int)remaining;
+            }
+        }
+
+        int result = poll(fds, nfds, slice);
+        int pollErrno = errno;
+        serviceEvents();
+
+        if (result > 0) return result;
+        if (result < 0) {
+            if (pollErrno == EINTR) continue;
+            errno = pollErrno;
+            return result;
+        }
+
+        // result == 0: this slice timed out.
+        if (timeoutMs == 0) return 0;
+
+        if (timeoutMs > 0) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            int64_t elapsed = (int64_t)(now.tv_sec - start.tv_sec) * 1000
+                            + (int64_t)(now.tv_nsec - start.tv_nsec) / 1000000;
+            if (elapsed >= timeoutMs) return 0;
+        }
+    }
+}
+
 // 1. Setup phase: Capture the original depth and current stack pointer
 #define VM_CALLBACK_INIT(oldDepth, stackStart) \
     int oldDepth = vm.nativeExitDepth; \
@@ -6739,18 +6824,45 @@ Value processRunStatic(int argCount, Value* args) {
 
     const char* command = AS_CSTRING(args[0]);
 
-    errno = 0;
-    int status = system(command);
-    if (status == -1) {
-        // system() itself failed (eg failed to fork child process)
-        const char* errStr = errno != 0 ? strerror(errno) : "Failed to execute shell command";
-        return errorResult("%s", errStr);
+    fflush(NULL);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        int errsv = errno;
+        return errorResult("Failed to execute shell command: %s", strerror(errsv));
     }
 
+    if (pid == 0) {
+        execl("/bin/sh", "sh", "-c", command, (char*)NULL);
+        _exit(127);
+    }
+
+    int status = 0;
+    pid_t reaped;
+    for (;;) {
+        reaped = waitpid(pid, &status, WNOHANG);
+        if (reaped > 0) break;
+        if (reaped < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        sleepMsWithEvents(SLOX_EVENT_SLICE_MS);
+    }
+
+    if (reaped < 0) {
+        int errsv = errno;
+        return errorResult("Failed to execute shell command: %s", strerror(errsv));
+    }
+
+    int exitCode = 0;
 #ifdef WEXITSTATUS
-    int exitCode = WEXITSTATUS(status);
+    if (WIFEXITED(status)) {
+        exitCode = WEXITSTATUS(status);
+    } else if (WIFSIGNALED(status)) {
+        exitCode = 128 + WTERMSIG(status);
+    }
 #else
-    int exitCode = status;
+    exitCode = status;
 #endif
 
     if (exitCode != 0) {
@@ -6783,19 +6895,26 @@ Value processCaptureStatic(int argCount, Value* args) {
     size_t capacity = 4096;
     size_t length = 0;
     char* buffer = ALLOCATE(char, capacity);
+    int fd = fileno(fp);
 
-    while (true) {
-        if (length + 1024 >= capacity) {
+    for (;;) {
+        if (length + 4096 >= capacity) {
             size_t oldCapacity = capacity;
             capacity = GROW_CAPACITY(oldCapacity);
             buffer = GROW_ARRAY(char, buffer, oldCapacity, capacity);
         }
 
-        if (fgets(buffer + length, (int)(capacity - length), fp) == NULL) {
+        struct pollfd pfd = { .fd = fd, .events = POLLIN };
+        int ready = pollWithEvents(&pfd, 1, -1);
+        if (ready < 0) break;
+
+        ssize_t n = read(fd, buffer + length, capacity - length - 1);
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
             break;
         }
-
-        length += strlen(buffer + length);
+        if (n == 0) break;
+        length += (size_t)n;
     }
 
     int status = pclose(fp);
@@ -6963,8 +7082,18 @@ Value processWaitStatic(int argCount, Value* args) {
         }
     }
 
-    int status;
-    pid_t reapedPid = waitpid(targetPid, &status, 0);
+    int status = 0;
+    pid_t reapedPid;
+
+    for (;;) {
+        reapedPid = waitpid(targetPid, &status, WNOHANG);
+        if (reapedPid > 0) break;
+        if (reapedPid < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        sleepMsWithEvents(SLOX_EVENT_SLICE_MS);
+    }
 
     if (reapedPid < 0) {
         int errsv = errno;
@@ -7052,6 +7181,14 @@ Value processReadStatic(int argCount, Value* args) {
     char* buffer = ALLOCATE(char, maxBytes + 1);
     if (buffer == NULL) {
         return errorResult("%s", "Could not allocate read buffer.");
+    }
+
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    int ready = pollWithEvents(&pfd, 1, -1);
+    if (ready < 0) {
+        int errsv = errno;
+        FREE_ARRAY(char, buffer, maxBytes + 1);
+        return errorResult("Failed to read from descriptor %d: %s", fd, strerror(errsv));
     }
 
     ssize_t bytesRead = read(fd, buffer, maxBytes);
@@ -8254,7 +8391,7 @@ Value ioConnectNative(int argCount, Value* args) {
         pfd.events = POLLOUT;
 
         int timeout_ms = (int)(timeoutVal * 1000.0);
-        int poll_res = poll(&pfd, 1, timeout_ms);
+        int poll_res = pollWithEvents(&pfd, 1, timeout_ms);
 
         if (poll_res <= 0) {
             if (timeoutVal > 0.0) fcntl(so->fd, F_SETFL, flags);
@@ -8372,6 +8509,38 @@ Value ioRecvNative(int argCount, Value* args) {
         return errorResult("Out of memory allocating receiver buffer.");
     }
 
+    // Preserve blocking/blocking-with-timeout semantics, but service timers
+    // and signals while we wait for the socket to become readable.
+    int flags = fcntl(so->fd, F_GETFL, 0);
+    if (flags >= 0 && !(flags & O_NONBLOCK)) {
+        int timeoutMs = -1;
+        struct timeval rcvTimeout;
+        socklen_t optLen = sizeof(rcvTimeout);
+        if (getsockopt(so->fd, SOL_SOCKET, SO_RCVTIMEO,
+                    &rcvTimeout, &optLen) == 0 &&
+                (rcvTimeout.tv_sec > 0 || rcvTimeout.tv_usec > 0)) {
+            timeoutMs = (int)(rcvTimeout.tv_sec * 1000
+                    + rcvTimeout.tv_usec / 1000);
+            if (timeoutMs <= 0) timeoutMs = 1;
+        }
+
+        struct pollfd pfd = { .fd = so->fd, .events = POLLIN };
+        int ready = pollWithEvents(&pfd, 1, timeoutMs);
+        if (ready < 0) {
+            int errsv = errno;
+            free(buffer);
+            return errorResult("Socket read error: %s", strerror(errsv));
+        }
+        if (ready == 0 || so->fd == -1) {
+            free(buffer);
+            ObjString* emptyStr = copyString("", 0);
+            push(OBJ_VAL(emptyStr));
+            Value resultVal = okResult(OBJ_VAL(emptyStr));
+            pop();
+            return resultVal;
+        }
+    }
+
     ssize_t bytesRead = recv(so->fd, buffer, length, 0);
 
     if (bytesRead < 0 ) {
@@ -8474,6 +8643,20 @@ Value ioAcceptNative(int argCount, Value* args) {
     if (so == NULL || so->fd == -1) {
         runtimeError("Server socket is not initialized.");
         return errorResult("Server socket is not initialized.");
+    }
+
+    // Blocking accepts service timers/signals in short slices. Non-blocking
+    // sockets keep their immediate-return behavior.
+    int flags = fcntl(so->fd, F_GETFL, 0);
+    if (flags >= 0 && !(flags & O_NONBLOCK)) {
+        struct pollfd pfd = { .fd = so->fd, .events = POLLIN };
+        int ready = pollWithEvents(&pfd, 1, -1);
+        if (ready < 0) {
+            return errorResult("Accept failed: %s", strerror(errno));
+        }
+        if (so->fd == -1) {
+            return okResult(NIL_VAL);
+        }
     }
 
     struct sockaddr_in client_addr;
@@ -8675,6 +8858,13 @@ Value ioPollNative(int argCount, Value* args) {
         return errorResult("Out of memory.");
     }
 
+    // Snapshot the polled sockets and keep them rooted while pollWithEvents()
+    // runs. A timer or signal callback can run during the wait and mutate the
+    // caller's array or close a socket; the snapshot keeps the fds index
+    // aligned with the instances that produced them.
+    ObjArray* polled = newArray();
+    push(OBJ_VAL(polled));
+
     int valid_fd_count = 0;
 
     for (int i = 0; i < socket_array->count; i++) {
@@ -8688,37 +8878,37 @@ Value ioPollNative(int argCount, Value* args) {
             fds[valid_fd_count].fd = so->fd;
             fds[valid_fd_count].events = eventMask;
             fds[valid_fd_count].revents = 0;
+            arrayAppend(polled, item);
             valid_fd_count++;
         }
     }
 
-    int pollResult = poll(fds, valid_fd_count, timeout);
+    int pollResult = pollWithEvents(fds, valid_fd_count, timeout);
 
     if (pollResult < 0) {
+        int errsv = errno;
+        pop();
         free(fds);
-        return errorResult("Poll failed: %s", strerror(errno));
+        return errorResult("Poll failed: %s", strerror(errsv));
     }
 
     ObjArray* array = newArray();
     push(OBJ_VAL(array));
 
     if (pollResult > 0) {
-        int fds_idx = 0;
+        for (int i = 0; i < valid_fd_count; i++) {
+            short revents = fds[i].revents;
+            if (revents == 0) continue;
 
-        for (int i = 0; i < socket_array->count; i++) {
-            Value item = socket_array->values[i];
-            if (!IS_INSTANCE(item)) continue;
-
+            Value item = polled->values[i];
             ObjInstance* instance = AS_INSTANCE(item);
             SocketInternal* so = (SocketInternal*)instance->foreignPtr;
 
-            if (so != NULL && so->fd != -1) {
-                short revents = fds[fds_idx].revents;
+            // A callback may have closed this socket while we were blocked.
+            if (so == NULL || so->fd == -1) continue;
 
-                if (revents & (eventMask | POLLERR | POLLHUP)) {
-                    arrayAppend(array, item);
-                }
-                fds_idx++;
+            if (revents & (eventMask | POLLERR | POLLHUP)) {
+                arrayAppend(array, item);
             }
         }
     }
@@ -8726,6 +8916,7 @@ Value ioPollNative(int argCount, Value* args) {
     free(fds);
 
     Value resultVal = okResult(OBJ_VAL(array));
+    pop();
     pop();
     return resultVal;
 }
@@ -9192,33 +9383,20 @@ Value systemSleepNative(int argCount, Value* args) {
     if (IS_INT(args[0])) {
         int64_t sec = AS_INT(args[0]);
         if (sec < 0) sec = 0;
-        
-        struct timespec ts;
-        ts.tv_sec = (time_t)sec;
-        ts.tv_nsec = 0;
-
-        while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {
-            // resume if interrupted by signal
-        }
-
-        return NIL_VAL;
+        totalSeconds = (double)sec;
     } else if (IS_FLOAT(args[0])) {
         totalSeconds = AS_FLOAT(args[0]);
         if (totalSeconds < 0) totalSeconds = 0;
-
-        struct timespec ts;
-        ts.tv_sec = (time_t)totalSeconds;
-        ts.tv_nsec = (long)((totalSeconds - (double)ts.tv_sec) * 1e9);
-
-        while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {
-            // resume if interrupted by signal
-        }
-
-        return NIL_VAL;
     } else {
         TYPE_ERROR("System.sleep() requires a numeric duration in seconds.");
         return NIL_VAL;
     }
+
+    double totalMs = totalSeconds * 1000.0 + 0.5;
+    if (totalMs > 9.0e18) totalMs = 9.0e18;
+    sleepMsWithEvents((int64_t)totalMs);
+
+    return NIL_VAL;
 }
 
 //@ System

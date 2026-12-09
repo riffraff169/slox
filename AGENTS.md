@@ -29,6 +29,7 @@ C implementation of Lox (a bytecode VM derived from clox) with additional native
 - The language extends Lox with raw strings: `r"..."` does not process escapes and ends at the next `"` (used for regex patterns such as `Regex(r"\d+")`).
 - Native functions use `Value nameNative(int argCount, Value* args)`; `args[-1]` is the receiver/callee and `args[0..]` are arguments. Report errors with `runtimeError(...)` and return a fallback value.
 - Callback-driven natives must stop when a callback throws; follow the `VM_CALLBACK_*` macros at the top of `src/native.c` and preserve `vm.exceptionThrown`/pending-unwind state instead of resetting the stack.
+- Blocking natives should service timers/signals with `sleepMsWithEvents()` or `pollWithEvents()` (top of `src/native.c`), or call `serviceEvents()` between wait slices. Otherwise they freeze `Timer` and `Signal.trap` callbacks for their whole duration. See `docs/events.md`.
 - `src/native.h` is generated from `src/native.c` by `src/makeheaders.sh src/native.c`.
 - `tests/`, `examples/`, `lib/` (Lox standard library), and `docs/` are tracked. The API reference is `docs/api_doc.md`; the README link to `docs/api_docs.md` is stale.
 - `docs/rpm-repository.md` is internal-only infrastructure documentation. It is git-ignored and must not be committed or published.

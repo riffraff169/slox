@@ -76,6 +76,48 @@ bool has_pending_signals(void) {
     return false;
 }
 
+static void unwindCallbackFrames(int priorFrameCount);
+
+// Run a signal callback to completion, then restore the VM stack. This is the
+// same contract as a timer callback, so signal handlers can be dispatched from
+// inside a blocking native function (not just from the run loop).
+static void runSignalCallback(Value callback, int sig) {
+    int oldExitDepth = vm.nativeExitDepth;
+    Value* callbackStackStart = vm.stackTop;
+    int priorFrameCount = vm.frameCount;
+    int priorTryCount = vm.tryCount;
+
+    vm.nativeExitDepth = vm.frameCount;
+
+    push(callback);
+    push(INT_VAL(sig));
+    if (callValue(callback, 1)) {
+        if (vm.frameCount > priorFrameCount) {
+            CallFrame* frame = &vm.frames[vm.frameCount - 1];
+            frame->isTimer = true;
+            InterpretResult result = run();
+
+            if (result == INTERPRET_RUNTIME_ERROR) {
+                unwindCallbackFrames(priorFrameCount);
+            }
+        }
+    }
+
+    if (vm.tryCount < priorTryCount) {
+        // The callback's exception was handled by an outer try block. Its
+        // stack has already been unwound to the catch target, so leave it.
+        vm.nativeExitDepth = oldExitDepth;
+        return;
+    }
+
+    if (vm.tryCount > priorTryCount) {
+        vm.tryCount = priorTryCount;
+    }
+
+    vm.stackTop = callbackStackStart;
+    vm.nativeExitDepth = oldExitDepth;
+}
+
 void process_pending_signals() {
     for (int sig = 1; sig < MAX_SIGNALS; sig++) {
         if (pending_signals[sig]) {
@@ -83,9 +125,7 @@ void process_pending_signals() {
 
             Value cb = signal_callbacks[sig];
             if (!IS_NIL(cb)) {
-                push(cb);
-                push(INT_VAL(sig));
-                callValue(cb, 1);
+                runSignalCallback(cb, sig);
             }
         }
     }
@@ -185,7 +225,7 @@ Value timerStopAllNative(int argCount, Value* args) {
     return NIL_VAL;
 }
 
-static void unwindTimerFrames(int priorFrameCount) {
+static void unwindCallbackFrames(int priorFrameCount) {
     while (vm.frameCount > priorFrameCount) {
         CallFrame* frame = &vm.frames[vm.frameCount - 1];
 
@@ -214,7 +254,7 @@ static void runTimerCallback(Value callback) {
             InterpretResult result = run();
 
             if (result == INTERPRET_RUNTIME_ERROR) {
-                unwindTimerFrames(priorFrameCount);
+                unwindCallbackFrames(priorFrameCount);
             }
         }
     }
@@ -308,6 +348,11 @@ bool hasActiveTimers(void) {
     return false;
 }
 
+void serviceEvents(void) {
+    processTimers();
+    process_pending_signals();
+}
+
 void awaitTimers(void) {
     while (hasActiveTimers()) {
         uint64_t delay = getNextTimerDelayMs();
@@ -321,7 +366,7 @@ void awaitTimers(void) {
             };
             nanosleep(&req, NULL);
         }
-        processTimers();
+        serviceEvents();
     }
 }
 
